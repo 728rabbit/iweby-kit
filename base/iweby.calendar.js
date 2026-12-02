@@ -130,7 +130,7 @@ class iwebyCalendar {
             this.selfObj.querySelectorAll(selector).forEach(el => el.remove());
         });
         
-        this.showLoadingMask();
+        //this.showLoadingMask();
         this.resources = resources || this.resources;
         this.events = events || this.events;
         this.setupElements();
@@ -515,7 +515,7 @@ class iwebyCalendar {
                             const dayCell = this.createElement('th', {
                                 position: 'relative',
                                 background: '#f6f6f6',
-                                width: `calc((100% - 60px) / ${(this.resources.length * 7)})`,
+                                width: `calc(100% / ${(this.resources.length * 7)})`,
                                 minWidth: '180px',
                                 height: '46px',
                                 padding: '4px',
@@ -530,7 +530,7 @@ class iwebyCalendar {
                         const dayCell = this.createElement('th', {
                             position: 'relative',
                             background: '#f6f6f6',
-                            width: `calc((100% - 60px) / ${this.resources.length})`,
+                            width: `calc(100% / ${this.resources.length})`,
                             minWidth: '180px',
                             height: '46px',
                             padding: '4px',
@@ -642,7 +642,7 @@ class iwebyCalendar {
                                 const cell = this.createElement('td', {
                                     position: 'relative',
                                     background: '#fff',
-                                    width: `calc((100% - 60px) / ${(this.resources.length * 7)})`,
+                                    width: `calc(100% / ${(this.resources.length * 7)})`,
                                     minWidth: '180px',
                                     height: '30px',
                                     padding: '4px',
@@ -656,7 +656,7 @@ class iwebyCalendar {
                             const cell = this.createElement('td', {
                                 position: 'relative',
                                 background: '#fff',
-                                width: `calc((100% - 60px) / ${this.resources.length})`,
+                                width: `calc(100% / ${this.resources.length})`,
                                 minWidth: '180px',
                                 height: '30px',
                                 padding: '4px',
