@@ -921,22 +921,26 @@ class iwebyCalendar {
                         listBlock.setAttribute('data-startHm', event.startHm || '');
                         listBlock.setAttribute('data-endHm', event.endHm || '');
 
-                        if(event.allowEdit) {
-                            const controlBtn = this.createElement('button', {
-                                position: 'absolute',
-                                background: 'none',
-                                top: '0px',
-                                right: '0px'
-                            });
-                            controlBtn.innerHTML = `<svg viewBox="0 0 512 512" width="13" height="13" fill="${event.textColor || 'white'}" aria-hidden="true"><path d="M320 0c-17.7 0-32 14.3-32 32s14.3 32 32 32h82.7L201.4 265.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L448 109.3V192c0 17.7 14.3 32 32 32s32-14.3 32-32V32c0-17.7-14.3-32-32-32H320zM80 32C35.8 32 0 67.8 0 112V432c0 44.2 35.8 80 80 80H400c44.2 0 80-35.8 80-80V320c0-17.7-14.3-32-32-32s-32 14.3-32 32V432c0 8.8-7.2 16-16 16H80c-8.8 0-16-7.2-16-16V112c0-8.8 7.2-16 16-16H192c17.7 0 32-14.3 32-32s-14.3-32-32-32H80z"/></svg>`;
-                            controlBtn.onclick = (e) => {
-                                e.stopPropagation();
-                                if(typeof this.eventClick === 'function') {
-                                    this.eventClick(event);
-                                }
-                            }
-                            block.append(controlBtn);
-                            listBlock.append(controlBtn);
+                        if (event.allowEdit) {
+                            const makeEditBtn = (top, right) => {
+                                const controlBtn = this.createElement('button', {
+                                    position: 'absolute',
+                                    background: 'none',
+                                    top: `${top}px`,
+                                    right: `${right}px`,
+                                });
+                                controlBtn.innerHTML = `<svg viewBox="0 0 512 512" width="13" height="13" fill="${event.textColor || 'white'}" aria-hidden="true"><path d="M320 0c-17.7 0-32 14.3-32 32s14.3 32 32 32h82.7L201.4 265.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L448 109.3V192c0 17.7 14.3 32 32 32s32-14.3 32-32V32c0-17.7-14.3-32-32-32H320zM80 32C35.8 32 0 67.8 0 112V432c0 44.2 35.8 80 80 80H400c44.2 0 80-35.8 80-80V320c0-17.7-14.3-32-32-32s-32 14.3-32 32V432c0 8.8-7.2 16-16 16H80c-8.8 0-16-7.2-16-16V112c0-8.8 7.2-16 16-16H192c17.7 0 32-14.3 32-32s-14.3-32-32-32H80z"/></svg>`;
+                                controlBtn.onclick = (e) => {
+                                    e.stopPropagation();
+                                    if (typeof this.eventClick === 'function') {
+                                        this.eventClick(event);
+                                    }
+                                };
+                                return controlBtn;
+                            };
+
+                            block.append(makeEditBtn(0, 0));
+                            listBlock.append(makeEditBtn(0, 0));
                         }
 
                         findMatchSlot.appendChild(block);
@@ -1012,22 +1016,26 @@ class iwebyCalendar {
                         listBlock.setAttribute('data-startHm', event.startHm || '');
                         listBlock.setAttribute('data-endHm', event.endHm || '');
                         
-                        if(event.allowEdit) {
-                            const controlBtn = this.createElement('button', {
-                                position: 'absolute',
-                                background: 'none',
-                                top: '-5px',
-                                right: '-5px'
-                            });
-                            controlBtn.innerHTML = `<svg viewBox="0 0 512 512" width="13" height="13" fill="${event.textColor || 'white'}" aria-hidden="true"><path d="M320 0c-17.7 0-32 14.3-32 32s14.3 32 32 32h82.7L201.4 265.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L448 109.3V192c0 17.7 14.3 32 32 32s32-14.3 32-32V32c0-17.7-14.3-32-32-32H320zM80 32C35.8 32 0 67.8 0 112V432c0 44.2 35.8 80 80 80H400c44.2 0 80-35.8 80-80V320c0-17.7-14.3-32-32-32s-32 14.3-32 32V432c0 8.8-7.2 16-16 16H80c-8.8 0-16-7.2-16-16V112c0-8.8 7.2-16 16-16H192c17.7 0 32-14.3 32-32s-14.3-32-32-32H80z"/></svg>`;
-                            controlBtn.onclick = (e) => {
-                                e.stopPropagation();
-                                if(typeof this.eventClick === 'function') {
-                                    this.eventClick(event);
-                                }
-                            }
-                            block.append(controlBtn);
-                            listBlock.append(controlBtn);
+                        if (event.allowEdit) {
+                            const makeEditBtn = (top, right) => {
+                                const controlBtn = this.createElement('button', {
+                                    position: 'absolute',
+                                    background: 'none',
+                                    top: `${top}px`,
+                                    right: `${right}px`,
+                                });
+                                controlBtn.innerHTML = `<svg viewBox="0 0 512 512" width="13" height="13" fill="${event.textColor || 'white'}" aria-hidden="true"><path d="M320 0c-17.7 0-32 14.3-32 32s14.3 32 32 32h82.7L201.4 265.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L448 109.3V192c0 17.7 14.3 32 32 32s32-14.3 32-32V32c0-17.7-14.3-32-32-32H320zM80 32C35.8 32 0 67.8 0 112V432c0 44.2 35.8 80 80 80H400c44.2 0 80-35.8 80-80V320c0-17.7-14.3-32-32-32s-32 14.3-32 32V432c0 8.8-7.2 16-16 16H80c-8.8 0-16-7.2-16-16V112c0-8.8 7.2-16 16-16H192c17.7 0 32-14.3 32-32s-14.3-32-32-32H80z"/></svg>`;
+                                controlBtn.onclick = (e) => {
+                                    e.stopPropagation();
+                                    if (typeof this.eventClick === 'function') {
+                                        this.eventClick(event);
+                                    }
+                                };
+                                return controlBtn;
+                            };
+
+                            block.append(makeEditBtn(-5, -5));
+                            listBlock.append(makeEditBtn(0, 0));
                         }
 
                         findMatchSlot.appendChild(block);
