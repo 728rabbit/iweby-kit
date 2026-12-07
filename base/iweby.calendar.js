@@ -118,6 +118,10 @@ class iwebyCalendar {
             return;
         }
         
+        if(localStorage.getItem('iwebycalendar_display_mode')) {
+            this.displayMode = localStorage.getItem('iwebycalendar_display_mode');
+        }
+        
         // Apply base styles
         this.selfObj.style.position = 'relative';
         this.selfObj.style.background = '#fff';
@@ -387,6 +391,7 @@ class iwebyCalendar {
      */
     changeMode(mode) {
         this.displayMode = mode;
+        localStorage.setItem('iwebycalendar_display_mode', mode);
         this.refresh();
     }
 
