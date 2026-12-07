@@ -50,6 +50,8 @@
  * //     content: 'Meeting details',
  * //     short_content: 'Meeting',
  * //     background: '#3788d8' // Optional color
+ * //     textColor: '#fff'  // Optional color
+ * //     allowEdit:  true   // Optional color
  * // }
  */
 class iwebyCalendar {
@@ -823,12 +825,21 @@ class iwebyCalendar {
                             opacity: '0.95',
                             zIndex: 1
                         }, ('ievent ' + this.displayMode));
-                        block.innerHTML = (typeof this.eventTemplate === 'function') ? this.eventTemplate(event) : `<div>${((event.content) ? event.content : (formatTime(event.startHm) + ` ~ ` + formatTime(event.endHm)))}</div>`;
+                        
+                        let displayHtml = `<div style="position:relative;padding-top:12px;color:${event.textColor || 'white'};">`;
+                        if(typeof (this.eventTemplate) === 'function') {
+                            displayHtml += this.eventTemplate(event);
+                        }
+                        else {
+                            displayHtml += ((event.content) ? event.content : (formatTime(event.startHm) + ` ~ ` + formatTime(event.endHm)));
+                        }
+                        displayHtml += `</div>`;
+                        
+                        block.innerHTML = displayHtml;
                         block.setAttribute('data-id', event.id || 0);
                         block.setAttribute('data-targetDate', event.targetDate || '');
                         block.setAttribute('data-startHm', event.startHm || '');
                         block.setAttribute('data-endHm', event.endHm || '');
-
                         block.onclick = (e) => {
                             e.stopPropagation();
                             const currentzIndex = block.style.zIndex;
@@ -836,10 +847,24 @@ class iwebyCalendar {
                             if(currentzIndex === '1') {
                                 block.style.zIndex = 2;
                             }
-                            if(typeof this.eventClick === 'function') {
-                                this.eventClick(event);
-                            }
                         };
+
+                        if(event.allowEdit) {
+                            const controlBtn = this.createElement('button', {
+                                position: 'absolute',
+                                background: 'none',
+                                top: '0px',
+                                right: '0px'
+                            });
+                            controlBtn.innerHTML = `<i class="fa fa-external-link" style="color:${event.textColor || 'white'}"></i>`;
+                            controlBtn.onclick = (e) => {
+                                e.stopPropagation();
+                                if(typeof this.eventClick === 'function') {
+                                    this.eventClick(event);
+                                }
+                            }
+                            block.append(controlBtn);
+                        }
 
                         findMatchSlot.appendChild(block);
                     }
@@ -864,12 +889,21 @@ class iwebyCalendar {
                             opacity: '0.95',
                             zIndex: 1
                         }, ('ievent ' + this.displayMode));
-                        block.innerHTML = (typeof this.eventShortTemplate === 'function') ? this.eventShortTemplate(event) : `<div>${((event.short_content) ? event.short_content : (formatTime(event.startHm) + ` ~ ` + formatTime(event.endHm)))}</div>`;
+                        
+                        let displayHtml = `<div style="position:relative;color:${event.textColor || 'white'};">`;
+                        if(typeof (this.eventShortTemplate) === 'function') {
+                            displayHtml += this.eventShortTemplate(event);
+                        }
+                        else {
+                            displayHtml += ((event.short_content) ? event.short_content : (formatTime(event.startHm) + ` ~ ` + formatTime(event.endHm)));
+                        }
+                        displayHtml += `</div>`;
+                        
+                        block.innerHTML = displayHtml;
                         block.setAttribute('data-id', event.id || 0);
                         block.setAttribute('data-targetDate', event.targetDate || '');
                         block.setAttribute('data-startHm', event.startHm || '');
                         block.setAttribute('data-endHm', event.endHm || '');
-
                         block.onclick = (e) => {
                             e.stopPropagation();
                             const currentzIndex = block.style.zIndex;
@@ -877,10 +911,24 @@ class iwebyCalendar {
                             if(currentzIndex === '1') {
                                 block.style.zIndex = 2;
                             }
-                            if(typeof this.eventClick === 'function') {
-                                this.eventClick(event);
-                            }
                         };
+                        
+                        if(event.allowEdit) {
+                            const controlBtn = this.createElement('button', {
+                                position: 'absolute',
+                                background: 'none',
+                                top: '-5px',
+                                right: '-5px'
+                            });
+                            controlBtn.innerHTML = `<i class="fa fa-external-link" style="color:${event.textColor || 'white'}"></i>`;
+                            controlBtn.onclick = (e) => {
+                                e.stopPropagation();
+                                if(typeof this.eventClick === 'function') {
+                                    this.eventClick(event);
+                                }
+                            }
+                            block.append(controlBtn);
+                        }
 
                         findMatchSlot.appendChild(block);
                     }
