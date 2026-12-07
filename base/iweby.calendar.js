@@ -9,6 +9,7 @@
  * const calendar = new iwebyCalendar({
  *     elementID: 'myCalendar',
  *     lang: 'en',
+ *     themeColor: '#525896'
  *     displayMode: 'week',
  *     date: '2024-12-25',
  *     startHm: 800,      // 08:00
@@ -77,10 +78,12 @@ class iwebyCalendar {
         this.selfObj = null;
         this.elementID = config.elementID || 'iwebycalendar';
         this.lang = config.lang || 'en';
+        this.themeColor = config.themeColor || '#525896';
         this.displayMode = config.displayMode || 'day';
         this.displayDate = (new Date(config.date || new Date())).toLocaleString('en-US', {
             timeZone: 'Asia/Hong_Kong'
         });
+        this.showList = false;
         this.startHm = config.startHm || 800;
         this.endHm = config.endHm || 2200;
         this.interval = config.interval || 5;
@@ -282,10 +285,26 @@ class iwebyCalendar {
             { text: this.lang === 'zh' ? '週' : 'Week', mode: 'week' },
             { text: this.lang === 'zh' ? '日' : 'Day', mode: 'day' }
         ];
+        
+        cell.appendChild(this.createControlButton((this.lang === 'zh' ? '列表' : 'List'), (e) => {
+            this.showList = !this.showList;
+            if(this.showList) {
+                document.querySelector('div.fixedRight').style.transform = 'translateX(0px)';
+                e.target.style.background = this.themeColor;
+                e.target.style.color = 'white';
+            }
+            else {
+                document.querySelector('div.fixedRight').style.transform = 'translateX(calc(100% + 4px))';
+                e.target.style.background = '#f6f6f6';
+                e.target.style.color = '#222';
+            }
+        }));
+        
         modes.forEach(({ text, mode }) => {
             const button = this.createControlButton(text, () => this.changeMode(mode));
             cell.appendChild(button);
         });
+        
         return cell;
     }
 
@@ -456,6 +475,28 @@ class iwebyCalendar {
             maxHeight: `${this.maxHeight}px`,
             zIndex: '3'
         }, 'fixedLeft');
+        
+        
+        // Fixed right column (list view)
+        this.fixedRight = this.createElement('div', {
+            position: 'absolute',
+            background: 'rgba(255, 255, 255, 0.8)',
+            top: '0px',
+            right: '0px',
+            bottom: '0px',
+            width: '100%',
+            border: '2px solid #e6e6e6',
+            backdropFilter: 'blur(4px)',
+            transform: 'translateX(calc(100% + 4px))',
+            transitionDelay: '0.5s',
+            overflow: 'auto',
+            zIndex: '7'
+        }, 'fixedRight');
+        const outerDiv = this.createElement('div', {
+            position: 'relative',
+            height: '100%'
+        });
+        this.fixedRight.appendChild(outerDiv);
 
         // Scrollable time slots
         this.timeSlots = this.createElement('div', {
@@ -468,7 +509,7 @@ class iwebyCalendar {
             overflowY: 'scroll'
         }, 'timeSlots');
 
-        body.append(this.fixedCorner, this.fixedHeader, this.fixedLeft, this.timeSlots);
+        body.append(this.fixedCorner, this.fixedHeader, this.fixedLeft, this.fixedRight,  this.timeSlots);
         this.selfObj.appendChild(body);
     }
 
@@ -621,7 +662,7 @@ class iwebyCalendar {
 
         this.fixedLeft.appendChild(leftTable);
     }
-
+    
     /**
      * Sets up the scrollable time slots grid
      */
@@ -785,6 +826,9 @@ class iwebyCalendar {
         // Remove existing event elements
         this.timeSlots.querySelectorAll('div.ievent').forEach(event => event.remove());
 
+        const listViewArea = document.querySelector('div.fixedRight > div');
+        listViewArea.querySelectorAll('div.ievent').forEach(event => event.remove());
+        
         const formatTime = (time) => {
             const timeStr = time.toString().padStart(4, '0');
             const hours = timeStr.slice(0, -2);
@@ -800,7 +844,6 @@ class iwebyCalendar {
                 }
                 return new Date(a.targetDate) - new Date(b.targetDate);
             });
-
             events.forEach(event => {
                 if(this.displayMode === 'week' || this.displayMode === 'day') {
                     // Find the matching time slot
@@ -811,6 +854,22 @@ class iwebyCalendar {
                         const endMinutes = Math.floor(Math.min(this.endHm, event.endHm) / 100) * 60 + (Math.min(this.endHm, event.endHm) % 100);
                         const durationMinutes = endMinutes - startMinutes;
                         const height = (Math.ceil(durationMinutes / this.interval) + 1) * 30;
+                        
+                        let displayHtml = `<div style="position:relative;padding-top:12px;color:${event.textColor || 'white'};">`;
+                        if(typeof (this.eventTemplate) === 'function') {
+                            displayHtml += this.eventTemplate(event);
+                        }
+                        else {
+                            displayHtml += ((event.content) ? event.content : (formatTime(event.startHm) + ` ~ ` + formatTime(event.endHm)));
+                        }
+                        displayHtml += `</div>`;
+                        
+                        let listDisplayHtml = `<div style="position:relative;color:${event.textColor || 'white'};">`;
+                        listDisplayHtml += '<strong style="display:block;padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid;">' + (event.targetDate + ' | ' + formatTime(event.startHm) + ' ~ ' + formatTime(event.endHm)) + '</strong>';
+                        if(typeof (this.eventTemplate) === 'function') {
+                            listDisplayHtml += this.eventTemplate(event);
+                        }
+                        listDisplayHtml += `</div>`;
 
                         // Create event block
                         const block = this.createElement('div', {
@@ -830,16 +889,6 @@ class iwebyCalendar {
                             opacity: '0.95',
                             zIndex: 1
                         }, ('ievent ' + this.displayMode));
-                        
-                        let displayHtml = `<div style="position:relative;padding-top:12px;color:${event.textColor || 'white'};">`;
-                        if(typeof (this.eventTemplate) === 'function') {
-                            displayHtml += this.eventTemplate(event);
-                        }
-                        else {
-                            displayHtml += ((event.content) ? event.content : (formatTime(event.startHm) + ` ~ ` + formatTime(event.endHm)));
-                        }
-                        displayHtml += `</div>`;
-                        
                         block.innerHTML = displayHtml;
                         block.setAttribute('data-id', event.id || 0);
                         block.setAttribute('data-targetDate', event.targetDate || '');
@@ -853,6 +902,24 @@ class iwebyCalendar {
                                 block.style.zIndex = 2;
                             }
                         };
+                        
+                        const listBlock = this.createElement('div', {
+                            position: 'relative',
+                            background: event.background || '#3788d8',
+                            padding: '8px',
+                            border: '1px solid #e6e6e6',
+                            boxSizing: 'border-box',
+                            borderRadius: '8px',
+                            wordBreak: 'break-all',
+                            overflow: 'hidden',
+                            cursor: 'pointer',
+                            margin: '8px'
+                        }, ('ievent ' + this.displayMode));
+                        listBlock.innerHTML = listDisplayHtml;
+                        listBlock.setAttribute('data-id', event.id || 0);
+                        listBlock.setAttribute('data-targetDate', event.targetDate || '');
+                        listBlock.setAttribute('data-startHm', event.startHm || '');
+                        listBlock.setAttribute('data-endHm', event.endHm || '');
 
                         if(event.allowEdit) {
                             const controlBtn = this.createElement('button', {
@@ -869,9 +936,11 @@ class iwebyCalendar {
                                 }
                             }
                             block.append(controlBtn);
+                            listBlock.append(controlBtn);
                         }
 
                         findMatchSlot.appendChild(block);
+                        listViewArea.appendChild(listBlock);
                     }
                 } else {
                     // Month view - events appear inside day cells
@@ -904,6 +973,13 @@ class iwebyCalendar {
                         }
                         displayHtml += `</div>`;
                         
+                        let listDisplayHtml = `<div style="position:relative;color:${event.textColor || 'white'};">`;
+                        listDisplayHtml += '<strong style="display:block;padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid;">' + (event.targetDate + ' | ' + formatTime(event.startHm) + ' ~ ' + formatTime(event.endHm)) + '</strong>';
+                        if(typeof (this.eventTemplate) === 'function') {
+                            listDisplayHtml += this.eventTemplate(event);
+                        }
+                        listDisplayHtml += `</div>`;
+                        
                         block.innerHTML = displayHtml;
                         block.setAttribute('data-id', event.id || 0);
                         block.setAttribute('data-targetDate', event.targetDate || '');
@@ -917,6 +993,24 @@ class iwebyCalendar {
                                 block.style.zIndex = 2;
                             }
                         };
+                        
+                        const listBlock = this.createElement('div', {
+                            position: 'relative',
+                            background: event.background || '#3788d8',
+                            padding: '8px',
+                            border: '1px solid #e6e6e6',
+                            boxSizing: 'border-box',
+                            borderRadius: '8px',
+                            wordBreak: 'break-all',
+                            overflow: 'hidden',
+                            cursor: 'pointer',
+                            margin: '8px'
+                        }, ('ievent ' + this.displayMode));
+                        listBlock.innerHTML = listDisplayHtml;
+                        listBlock.setAttribute('data-id', event.id || 0);
+                        listBlock.setAttribute('data-targetDate', event.targetDate || '');
+                        listBlock.setAttribute('data-startHm', event.startHm || '');
+                        listBlock.setAttribute('data-endHm', event.endHm || '');
                         
                         if(event.allowEdit) {
                             const controlBtn = this.createElement('button', {
@@ -933,9 +1027,11 @@ class iwebyCalendar {
                                 }
                             }
                             block.append(controlBtn);
+                            listBlock.append(controlBtn);
                         }
 
                         findMatchSlot.appendChild(block);
+                        listViewArea.appendChild(listBlock);
                     }
                 }
             });
@@ -1111,7 +1207,7 @@ class iwebyCalendar {
 
             const spin = this.createElement('div', {
                 border: '4px solid #f3f3f3',
-                borderTop: '4px solid #3498db',
+                borderTop: ('4px solid ' + this.themeColor),
                 borderRadius: '50%',
                 width: '40px',
                 height: '40px',
