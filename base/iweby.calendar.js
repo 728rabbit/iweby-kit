@@ -485,7 +485,7 @@ class iwebyCalendar {
             right: '0px',
             bottom: '0px',
             width: '100%',
-            border: '2px solid #e6e6e6',
+            border: '1px solid #e6e6e6',
             backdropFilter: 'blur(4px)',
             transform: 'translateX(calc(100% + 4px))',
             transitionDelay: '0.5s',
