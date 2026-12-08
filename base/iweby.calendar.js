@@ -1034,18 +1034,7 @@ class iwebyCalendar {
         if (document.getElementById('iwebycalendar-base-style')) return;
         const style = document.createElement('style');
         style.id = 'iwebycalendar-base-style';
-        style.innerHTML = `
-            .iwc-btn { display:inline-block; background:#f6f6f6; font-size:14px; height:28px;
-                padding:4px 8px; margin:0 4px; border:2px solid #e6e6e6; box-sizing:border-box;
-                border-radius:4px; vertical-align:middle; cursor:pointer; line-height:16px; }
-            .iwc-btn:hover { background:#ececec; }
-            .iwc-btn:focus-visible { outline:2px solid #525896; outline-offset:1px; }
-            .iwc-event { border:1px solid #e6e6e6; box-sizing:border-box;
-                word-break:break-all; overflow:hidden; cursor:pointer; opacity:0.9; }
-            .iwc-event:focus-visible { outline:2px solid #525896; outline-offset:2px; }
-            .iwc-daynum { position:absolute; top:2px; right:4px; font-size:18px; color:#222;
-                pointer-events:none; }
-        `;
+        style.innerHTML = `.iwc-btn { display:inline-block; background:#f6f6f6; font-size:14px; height:28px; padding:4px 8px; margin:0 4px; border:2px solid #e6e6e6; box-sizing:border-box; border-radius:4px; vertical-align:middle; cursor:pointer; line-height:16px; } .iwc-btn:hover { background:#ececec; } .iwc-btn:focus-visible { outline:2px solid #525896; outline-offset:1px; } .iwc-event { border:1px solid #e6e6e6; box-sizing:border-box; word-break:break-all; overflow:hidden; cursor:pointer; opacity:0.9; } .iwc-event:focus-visible { outline:2px solid #525896; outline-offset:2px; } .iwc-daynum { position:absolute; top:2px; right:4px; font-size:18px; color:#222; pointer-events:none; }`;
         document.head.appendChild(style);
     }
 
