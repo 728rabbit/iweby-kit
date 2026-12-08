@@ -823,227 +823,180 @@ class iwebyCalendar {
      */
     drawEvents(events) {
         this.events = events || this.events;
+        const eventList = this.events;
+
         // Remove existing event elements
-        this.timeSlots.querySelectorAll('div.ievent').forEach(event => event.remove());
+        this.timeSlots.querySelectorAll('div.ievent').forEach(el => el.remove());
 
         const listViewArea = document.querySelector('div.fixedRight > div');
-        listViewArea.querySelectorAll('div.ievent').forEach(event => event.remove());
-        
+        listViewArea.querySelectorAll('div.ievent').forEach(el => el.remove());
+
+        if (!eventList) return;
+
+        // Shared time formatter (900 -> "09:00")
         const formatTime = (time) => {
-            const timeStr = time.toString().padStart(4, '0');
-            const hours = timeStr.slice(0, -2);
-            const minutes = timeStr.slice(-2);
-            return `${hours}:${minutes}`;
+            const s = String(time).padStart(4, '0');
+            return `${s.slice(0, -2)}:${s.slice(-2)}`;
         };
 
-        if(events) {
-            // Sort events by date and start time
-            events.sort((a, b) => {
-                if(a.targetDate === b.targetDate) {
-                    return a.startHm - b.startHm;
-                }
-                return new Date(a.targetDate) - new Date(b.targetDate);
+        // Shared edit button factory (only invoked when event.allowEdit)
+        const makeEditBtn = (evt) => {
+            const btn = this.createElement('button', {
+                position: 'absolute',
+                background: 'none',
+                top: '0px',
+                right: '0px',
+                padding: '6px'
             });
-            events.forEach(event => {
-                if(this.displayMode === 'week' || this.displayMode === 'day') {
-                    // Find the matching time slot
-                    const findMatchSlot = this.timeSlots.querySelector(`[data-timeslot="${(!this.noResources ? event.resourceId : 0)}_${event.targetDate}_${Math.max(this.startHm, event.startHm)}"]`);
-                    if(findMatchSlot) {
-                        const blockCount = findMatchSlot.querySelectorAll('div.ievent').length;
-                        const startMinutes = Math.floor(Math.max(this.startHm, event.startHm) / 100) * 60 + (Math.max(this.startHm, event.startHm) % 100);
-                        const endMinutes = Math.floor(Math.min(this.endHm, event.endHm) / 100) * 60 + (Math.min(this.endHm, event.endHm) % 100);
-                        const durationMinutes = endMinutes - startMinutes;
-                        const height = (Math.ceil(durationMinutes / this.interval) + 1) * 30;
-                        
-                        let displayHtml = `<div style="position:relative;padding-top:12px;color:${event.textColor || 'white'};">`;
-                        if(typeof (this.eventTemplate) === 'function') {
-                            displayHtml += this.eventTemplate(event);
-                        }
-                        else {
-                            displayHtml += ((event.content) ? event.content : (formatTime(event.startHm) + ` ~ ` + formatTime(event.endHm)));
-                        }
-                        displayHtml += `</div>`;
-                        
-                        let listDisplayHtml = `<div style="position:relative;color:${event.textColor || 'white'};">`;
-                        listDisplayHtml += '<strong style="display:block;padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid;">' + (event.targetDate + ' | ' + formatTime(event.startHm) + ' ~ ' + formatTime(event.endHm)) + '</strong>';
-                        if(typeof (this.eventTemplate) === 'function') {
-                            listDisplayHtml += this.eventTemplate(event);
-                        }
-                        listDisplayHtml += `</div>`;
+            btn.innerHTML = `<svg viewBox="0 0 512 512" width="13" height="13" fill="${evt.textColor || 'white'}" aria-hidden="true"><path d="M320 0c-17.7 0-32 14.3-32 32s14.3 32 32 32h82.7L201.4 265.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L448 109.3V192c0 17.7 14.3 32 32 32s32-14.3 32-32V32c0-17.7-14.3-32-32-32H320zM80 32C35.8 32 0 67.8 0 112V432c0 44.2 35.8 80 80 80H400c44.2 0 80-35.8 80-80V320c0-17.7-14.3-32-32-32s-32 14.3-32 32V432c0 8.8-7.2 16-16 16H80c-8.8 0-16-7.2-16-16V112c0-8.8 7.2-16 16-16H192c17.7 0 32-14.3 32-32s-14.3-32-32-32H80z"/></svg>`;
+            btn.onclick = (e) => {
+                e.stopPropagation();
+                if (typeof this.eventClick === 'function') this.eventClick(evt);
+            };
+            return btn;
+        };
 
-                        // Create event block
-                        const block = this.createElement('div', {
-                            position: 'absolute',
-                            background: event.background || '#3788d8',
-                            top: '0px',
-                            left: `${blockCount * 40}px`,
-                            right: '0px',
-                            height: `${height}px`,
-                            padding: '8px',
-                            border: '1px solid #e6e6e6',
-                            boxSizing: 'border-box',
-                            borderRadius: '8px',
-                            wordBreak: 'break-all',
-                            overflow: 'hidden',
-                            cursor: 'pointer',
-                            opacity: '0.95',
-                            zIndex: 1
-                        }, ('ievent ' + this.displayMode));
-                        block.innerHTML = displayHtml;
-                        block.setAttribute('data-id', event.id || 0);
-                        block.setAttribute('data-targetDate', event.targetDate || '');
-                        block.setAttribute('data-startHm', event.startHm || '');
-                        block.setAttribute('data-endHm', event.endHm || '');
-                        block.onclick = (e) => {
-                            e.stopPropagation();
-                            const currentzIndex = block.style.zIndex;
-                            this.timeSlots.querySelectorAll('div.ievent').forEach(event => event.style.zIndex = 1);
-                            if(currentzIndex === '1') {
-                                block.style.zIndex = 2;
-                            }
-                        };
-                        
-                        const listBlock = this.createElement('div', {
-                            position: 'relative',
-                            background: event.background || '#3788d8',
-                            padding: '8px',
-                            border: '1px solid #e6e6e6',
-                            boxSizing: 'border-box',
-                            borderRadius: '8px',
-                            wordBreak: 'break-all',
-                            overflow: 'hidden',
-                            cursor: 'pointer',
-                            margin: '8px'
-                        }, ('ievent ' + this.displayMode));
-                        listBlock.innerHTML = listDisplayHtml;
-                        listBlock.setAttribute('data-id', event.id || 0);
-                        listBlock.setAttribute('data-targetDate', event.targetDate || '');
-                        listBlock.setAttribute('data-startHm', event.startHm || '');
-                        listBlock.setAttribute('data-endHm', event.endHm || '');
+        // Shared list-view block builder (used by both time-grid and month views)
+        const createListBlock = (evt) => {
+            const resourceName = (this.resources?.find(r => r.id === evt.resourceId)?.name) ?? evt.resourceId;
+            let html = `<div style="position:relative;color:${evt.textColor || 'white'};">`;
+            html += '<strong style="display:block;padding-right:12px;padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid;">'
+                + `${resourceName} | ${evt.targetDate} | ${formatTime(evt.startHm)} ~ ${formatTime(evt.endHm)}`
+                + '</strong>';
+            if (typeof this.eventTemplate === 'function') html += this.eventTemplate(evt);
+            html += '</div>';
 
-                        if (event.allowEdit) {
-                            const makeEditBtn = (top, right) => {
-                                const controlBtn = this.createElement('button', {
-                                    position: 'absolute',
-                                    background: 'none',
-                                    top: `${top}px`,
-                                    right: `${right}px`,
-                                });
-                                controlBtn.innerHTML = `<svg viewBox="0 0 512 512" width="13" height="13" fill="${event.textColor || 'white'}" aria-hidden="true"><path d="M320 0c-17.7 0-32 14.3-32 32s14.3 32 32 32h82.7L201.4 265.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L448 109.3V192c0 17.7 14.3 32 32 32s32-14.3 32-32V32c0-17.7-14.3-32-32-32H320zM80 32C35.8 32 0 67.8 0 112V432c0 44.2 35.8 80 80 80H400c44.2 0 80-35.8 80-80V320c0-17.7-14.3-32-32-32s-32 14.3-32 32V432c0 8.8-7.2 16-16 16H80c-8.8 0-16-7.2-16-16V112c0-8.8 7.2-16 16-16H192c17.7 0 32-14.3 32-32s-14.3-32-32-32H80z"/></svg>`;
-                                controlBtn.onclick = (e) => {
-                                    e.stopPropagation();
-                                    if (typeof this.eventClick === 'function') {
-                                        this.eventClick(event);
-                                    }
-                                };
-                                return controlBtn;
-                            };
+            const listBlock = this.createElement('div', {
+                position: 'relative',
+                background: evt.background || '#3788d8',
+                padding: '8px',
+                border: '1px solid #e6e6e6',
+                boxSizing: 'border-box',
+                borderRadius: '8px',
+                wordBreak: 'break-all',
+                overflow: 'hidden',
+                cursor: 'pointer',
+                margin: '8px'
+            }, `ievent ${this.displayMode}`);
+            listBlock.innerHTML = html;
+            listBlock.setAttribute('data-id', evt.id || 0);
+            listBlock.setAttribute('data-targetDate', evt.targetDate || '');
+            listBlock.setAttribute('data-startHm', evt.startHm || '');
+            listBlock.setAttribute('data-endHm', evt.endHm || '');
+            if (evt.allowEdit) listBlock.append(makeEditBtn(evt));
+            return listBlock;
+        };
 
-                            block.append(makeEditBtn(0, 0));
-                            listBlock.append(makeEditBtn(0, 0));
-                        }
+        // Sort a copy so the caller's array is not mutated
+        const sorted = [...eventList].sort((a, b) => {
+            if (a.targetDate === b.targetDate) return a.startHm - b.startHm;
+            return new Date(a.targetDate) - new Date(b.targetDate);
+        });
 
-                        findMatchSlot.appendChild(block);
-                        listViewArea.appendChild(listBlock);
-                    }
+        sorted.forEach(evt => {
+            if (this.displayMode === 'week' || this.displayMode === 'day') {
+                // ---- Time-grid view (week / day) ----
+                const startHm = Math.max(this.startHm, evt.startHm);
+                const endHm = Math.min(this.endHm, evt.endHm);
+                const slotKey = `${!this.noResources ? evt.resourceId : 0}_${evt.targetDate}_${startHm}`;
+                const slot = this.timeSlots.querySelector(`[data-timeslot="${slotKey}"]`);
+                if (!slot) return;
+
+                const blockCount = slot.querySelectorAll('div.ievent').length;
+                const startMinutes = Math.floor(startHm / 100) * 60 + (startHm % 100);
+                const endMinutes = Math.floor(endHm / 100) * 60 + (endHm % 100);
+                const durationMinutes = endMinutes - startMinutes;
+                const height = (Math.ceil(durationMinutes / this.interval) + 1) * 30;
+
+                let displayHtml = `<div style="position:relative;padding-top:12px;color:${evt.textColor || 'white'};">`;
+                if (typeof this.eventTemplate === 'function') {
+                    displayHtml += this.eventTemplate(evt);
                 } else {
-                    // Month view - events appear inside day cells
-                    const findMatchSlot = this.timeSlots.querySelector(`[data-timeslot="${event.targetDate}"]`);
-                    if(findMatchSlot) {
-                        const blockCount = findMatchSlot.querySelectorAll('div.ievent').length;
-                        const block = this.createElement('div', {
-                            position: 'relative',
-                            background: event.background || '#3788d8',
-                            width: '100%',
-                            minHeight: '25px',
-                            padding: '4px 8px',
-                            marginTop: ((blockCount === 0) ? '-64%' : '0px'),
-                            border: '1px solid #e6e6e6',
-                            boxSizing: 'border-box',
-                            borderRadius: '4px',
-                            wordBreak: 'break-all',
-                            overflow: 'hidden',
-                            cursor: 'pointer',
-                            opacity: '0.95',
-                            zIndex: 1
-                        }, ('ievent ' + this.displayMode));
-                        
-                        let displayHtml = `<div style="position:relative;color:${event.textColor || 'white'};">`;
-                        if(typeof (this.eventShortTemplate) === 'function') {
-                            displayHtml += this.eventShortTemplate(event);
-                        }
-                        else {
-                            displayHtml += ((event.short_content) ? event.short_content : (formatTime(event.startHm) + ` ~ ` + formatTime(event.endHm)));
-                        }
-                        displayHtml += `</div>`;
-                        
-                        let listDisplayHtml = `<div style="position:relative;color:${event.textColor || 'white'};">`;
-                        listDisplayHtml += '<strong style="display:block;padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid;">' + (event.targetDate + ' | ' + formatTime(event.startHm) + ' ~ ' + formatTime(event.endHm)) + '</strong>';
-                        if(typeof (this.eventTemplate) === 'function') {
-                            listDisplayHtml += this.eventTemplate(event);
-                        }
-                        listDisplayHtml += `</div>`;
-                        
-                        block.innerHTML = displayHtml;
-                        block.setAttribute('data-id', event.id || 0);
-                        block.setAttribute('data-targetDate', event.targetDate || '');
-                        block.setAttribute('data-startHm', event.startHm || '');
-                        block.setAttribute('data-endHm', event.endHm || '');
-                        block.onclick = (e) => {
-                            e.stopPropagation();
-                            const currentzIndex = block.style.zIndex;
-                            this.timeSlots.querySelectorAll('div.ievent').forEach(event => event.style.zIndex = 1);
-                            if(currentzIndex === '1') {
-                                block.style.zIndex = 2;
-                            }
-                        };
-                        
-                        const listBlock = this.createElement('div', {
-                            position: 'relative',
-                            background: event.background || '#3788d8',
-                            padding: '8px',
-                            border: '1px solid #e6e6e6',
-                            boxSizing: 'border-box',
-                            borderRadius: '8px',
-                            wordBreak: 'break-all',
-                            overflow: 'hidden',
-                            cursor: 'pointer',
-                            margin: '8px'
-                        }, ('ievent ' + this.displayMode));
-                        listBlock.innerHTML = listDisplayHtml;
-                        listBlock.setAttribute('data-id', event.id || 0);
-                        listBlock.setAttribute('data-targetDate', event.targetDate || '');
-                        listBlock.setAttribute('data-startHm', event.startHm || '');
-                        listBlock.setAttribute('data-endHm', event.endHm || '');
-                        
-                        if (event.allowEdit) {
-                            const makeEditBtn = (top, right) => {
-                                const controlBtn = this.createElement('button', {
-                                    position: 'absolute',
-                                    background: 'none',
-                                    top: `${top}px`,
-                                    right: `${right}px`,
-                                });
-                                controlBtn.innerHTML = `<svg viewBox="0 0 512 512" width="13" height="13" fill="${event.textColor || 'white'}" aria-hidden="true"><path d="M320 0c-17.7 0-32 14.3-32 32s14.3 32 32 32h82.7L201.4 265.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L448 109.3V192c0 17.7 14.3 32 32 32s32-14.3 32-32V32c0-17.7-14.3-32-32-32H320zM80 32C35.8 32 0 67.8 0 112V432c0 44.2 35.8 80 80 80H400c44.2 0 80-35.8 80-80V320c0-17.7-14.3-32-32-32s-32 14.3-32 32V432c0 8.8-7.2 16-16 16H80c-8.8 0-16-7.2-16-16V112c0-8.8 7.2-16 16-16H192c17.7 0 32-14.3 32-32s-14.3-32-32-32H80z"/></svg>`;
-                                controlBtn.onclick = (e) => {
-                                    e.stopPropagation();
-                                    if (typeof this.eventClick === 'function') {
-                                        this.eventClick(event);
-                                    }
-                                };
-                                return controlBtn;
-                            };
-
-                            block.append(makeEditBtn(-5, -5));
-                            listBlock.append(makeEditBtn(0, 0));
-                        }
-
-                        findMatchSlot.appendChild(block);
-                        listViewArea.appendChild(listBlock);
-                    }
+                    displayHtml += evt.content ?? `${formatTime(evt.startHm)} ~ ${formatTime(evt.endHm)}`;
                 }
-            });
-        }
+                displayHtml += '</div>';
+
+                const block = this.createElement('div', {
+                    position: 'absolute',
+                    background: evt.background || '#3788d8',
+                    top: '0px',
+                    left: `${blockCount * 40}px`,
+                    right: '0px',
+                    height: `${height}px`,
+                    padding: '8px',
+                    border: '1px solid #e6e6e6',
+                    boxSizing: 'border-box',
+                    borderRadius: '8px',
+                    wordBreak: 'break-all',
+                    overflow: 'hidden',
+                    cursor: 'pointer',
+                    opacity: '0.9',
+                    zIndex: 1
+                }, `ievent ${this.displayMode}`);
+                block.innerHTML = displayHtml;
+                block.setAttribute('data-id', evt.id || 0);
+                block.setAttribute('data-targetDate', evt.targetDate || '');
+                block.setAttribute('data-startHm', evt.startHm || '');
+                block.setAttribute('data-endHm', evt.endHm || '');
+                block.onclick = (e) => {
+                    e.stopPropagation();
+                    const cur = block.style.zIndex;
+                    this.timeSlots.querySelectorAll('div.ievent').forEach(other => other.style.zIndex = 1);
+                    if (cur === '1') block.style.zIndex = 2;
+                };
+                if (evt.allowEdit) block.append(makeEditBtn(evt));
+
+                slot.appendChild(block);
+                listViewArea.appendChild(createListBlock(evt));
+
+            } else {
+                // ---- Month view ----
+                const slot = this.timeSlots.querySelector(`[data-timeslot="${evt.targetDate}"]`);
+                if (!slot) return;
+
+                const blockCount = slot.querySelectorAll('div.ievent').length;
+
+                let displayHtml = `<div style="position:relative;color:${evt.textColor || 'white'};">`;
+                if (typeof this.eventShortTemplate === 'function') {
+                    displayHtml += this.eventShortTemplate(evt);
+                } else {
+                    displayHtml += evt.short_content ?? `${formatTime(evt.startHm)} ~ ${formatTime(evt.endHm)}`;
+                }
+                displayHtml += '</div>';
+
+                const block = this.createElement('div', {
+                    position: 'relative',
+                    background: evt.background || '#3788d8',
+                    width: '100%',
+                    minHeight: '25px',
+                    padding: '8px',
+                    marginTop: blockCount === 0 ? '-64%' : '0px',
+                    border: '1px solid #e6e6e6',
+                    boxSizing: 'border-box',
+                    borderRadius: '4px',
+                    wordBreak: 'break-all',
+                    overflow: 'hidden',
+                    cursor: 'pointer',
+                    opacity: '0.9',
+                    zIndex: 1
+                }, `ievent ${this.displayMode}`);
+                block.innerHTML = displayHtml;
+                block.setAttribute('data-id', evt.id || 0);
+                block.setAttribute('data-targetDate', evt.targetDate || '');
+                block.setAttribute('data-startHm', evt.startHm || '');
+                block.setAttribute('data-endHm', evt.endHm || '');
+                block.onclick = (e) => {
+                    e.stopPropagation();
+                    const cur = block.style.zIndex;
+                    this.timeSlots.querySelectorAll('div.ievent').forEach(other => other.style.zIndex = 1);
+                    if (cur === '1') block.style.zIndex = 2;
+                };
+                if (evt.allowEdit) block.append(makeEditBtn(evt));
+
+                slot.appendChild(block);
+                listViewArea.appendChild(createListBlock(evt));
+            }
+        });
     }
 
     // --- Date Utility Methods ---
