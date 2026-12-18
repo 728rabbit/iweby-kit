@@ -3844,7 +3844,7 @@ class iwebyKit {
         const thisInstance = this;
 
         if (value === null || typeof value === 'undefined') return 0;
-        value = String(value).replace(/[^\d|\-|\.]/g, '');
+        value = String(value).replace(/[^\d\-\.]/g, '');
         if (thisInstance.isNumber(value)) {
             if (thisInstance.isNumber(decimal) && parseInt(decimal) > 0) {
                 let power10 = Math.pow(10, decimal);
