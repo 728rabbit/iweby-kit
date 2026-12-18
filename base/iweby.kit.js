@@ -2547,7 +2547,7 @@ class iwebyKit {
             return;
         }
         document.querySelectorAll('input[type="file"][data-iweby-temp-uploader="1"]').forEach(el => {
-            el.closest('div').remove();
+            el.closest("div")?.remove() || el.remove();
         });
 
         const fileInput = document.createElement('input');
@@ -2682,7 +2682,7 @@ class iwebyKit {
                     });
                 }, function() {
                     document.querySelectorAll('input[type="file"][data-iweby-temp-uploader="1"]').forEach(el => {
-                        el.closest('div').remove();
+                        el.closest("div")?.remove() || el.remove();
                     });
                     if (typeof callBack === 'function') callBack();
                 }, 'uploader');
