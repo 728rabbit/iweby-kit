@@ -2398,8 +2398,7 @@ class iwebyKit {
 
                     if (canSubmit && extraCanSubmit) {
                         form.dataset.submitting = '1';
-                        setTimeout(() => { form.dataset.submitting = '0'; }, 500);
-                        
+
                         const requestData = {
                             method: 'POST',
                             url: form.action,
@@ -2507,7 +2506,9 @@ class iwebyKit {
                                     window[extraFunc](result);
                                 }
                             }
-                        }, null, null, function(requestError) {
+                        }, function() {
+                            setTimeout(() => { form.dataset.submitting = '0'; }, 500);
+                        }, null, function(requestError) {
                             // Always surface transport/HTTP errors to the form user. This
                             // callback also runs for busy-state rejection and request timeout.
                             const errorMessage = requestError && requestError.message
