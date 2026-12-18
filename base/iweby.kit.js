@@ -26,9 +26,6 @@
  * iweby.dialog('<p>Custom content</p>', function() {
  *     console.log('Dialog opened');
  * });
- * 
- * // Use the date picker
- * iweby.datePicker.render('.date-input');
  */
 class iwebyKit {
     constructor() {
@@ -94,25 +91,60 @@ class iwebyKit {
         // --- Core Properties ---
         this.md5;                           // MD5 hash instance for encryption
         this.csrfToken;                     // CSRF token for request security
-        
+
         this.timer;                         // Timer reference for debouncing
         this.scrollTimer;                   // Timer for scroll events
         this.isBusy = false;                // Flag to prevent concurrent requests
+        this.busyCount = 0;                 // FIX: counter for concurrent requests
 
         // --- Component Instances ---
-        this.datePicker;                    // Date picker instance
-        this.timePicker;                    // Time picker instance
+        this.datePicker;
+        this.timePicker;
 
         // --- Uploader State ---
-        this.uploaderOptions = {};          // Upload configuration options
-        this.uploaderFiles = {};            // Files selected for upload
-        this.uploaderFilesIgnore = {};      // Files to ignore (already uploaded/removed)
+        this.uploaderOptions = {};
+        this.uploaderFiles = {};
+        this.uploaderFilesIgnore = {};
 
         // --- Viewport ---
-        this.viewerWidth = 0;               // Current viewer width for responsive design
-        
+        this.viewerWidth = 0;
+
         // --- Event System ---
-        this.eventMap = {};                 // Custom event handler registry
+        this.eventMap = {};
+    }
+    
+    /**
+     * Escapes HTML special characters to prevent XSS when inserting dynamic text.
+     * @param {*} str - Value to escape
+     * @returns {string}
+     */
+    escapeHTML(str) {
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    /**
+     * Wraps a handler so it runs immediately but ignores calls while locked.
+     * Used to prevent duplicate form submissions without the debounce delay.
+     * @param {Function} fn - Handler to wrap
+     * @param {number} lockMs - Lock duration after execution (default 500ms)
+     * @returns {Function}
+     */
+    onceWrapper(fn, lockMs = 500) {
+        let locked = false;
+        return function(...args) {
+            if (locked) return false;
+            locked = true;
+            try {
+                return fn.apply(this, args);
+            } finally {
+                setTimeout(() => { locked = false; }, lockMs);
+            }
+        };
     }
 
     /**
@@ -122,29 +154,23 @@ class iwebyKit {
      */
     init() {
         const thisInstance = this;
-        
-        // Helper function to safely call window functions if they exist
-        const safeCallFunc = (func, args) => {
-            if ((typeof window[func]) === 'function') {
-                window[func](args);
+
+        // FIX: safeCallFunc now supports multiple arguments
+        const safeCallFunc = (func, ...args) => {
+            if (typeof window[func] === 'function') {
+                window[func](...args);
             }
         };
-        
-        /**
-         * Sets the view mode based on screen width
-         * @param {number} width - Current viewport width
-         */
+
         const setViewMode = (width) => {
             const BREAKPOINTS = {
                 DESKTOP: 900,
                 TABLET: 600
             };
-
             const MODES = ['desktop', 'tablet', 'mobile'];
             const viewer = document.querySelector('div.iweby-viewer');
-            if(viewer) {
+            if (viewer) {
                 MODES.forEach(mode => viewer.classList.remove(mode));
-
                 let modeClass;
                 if (width >= BREAKPOINTS.DESKTOP) {
                     modeClass = 'desktop';
@@ -153,49 +179,43 @@ class iwebyKit {
                 } else {
                     modeClass = 'mobile';
                 }
-
                 viewer.classList.add(modeClass);
             }
         };
-        
+
         // --- DOM Content Loaded ---
         document.addEventListener('DOMContentLoaded', function() {
-            // Set current language from HTML lang attribute
             const defaultLang = document.documentElement.lang;
             const htmlLang = (defaultLang ? defaultLang.toLowerCase().replace('-', '_') : 'en');
             if (thisInstance.isValue(htmlLang) && thisInstance.isValue(thisInstance.language[htmlLang])) {
                 thisInstance.currentLangCode = htmlLang;
             }
-            
-            // Initialize MD5 encryption
+
             thisInstance.md5 = (new iMD5());
 
-            // Set CSRF token from meta tag
             const metaToken = document.querySelector('meta[name="csrf-token"]');
             const csrfTokenContent = metaToken ? metaToken.content : '';
             if (thisInstance.isValue(csrfTokenContent)) {
                 const hostname = (location.hostname || '/');
-                thisInstance.csrfToken = thisInstance.md5.hash(thisInstance.md5.hash('iweby@' + hostname) + '@' + csrfTokenContent);
+                thisInstance.csrfToken = thisInstance.md5.hash(
+                    thisInstance.md5.hash('iweby@' + hostname) + '@' + csrfTokenContent
+                );
             }
 
-            // Initialize body and components
             thisInstance.initBody();
             thisInstance.initComponent();
-            
-            // Get viewer width
-            if(document.querySelector('div.iweby-viewer')) {
-                thisInstance.viewerWidth = parseInt(document.querySelector('div.iweby-viewer').offsetWidth);
-            }
 
-            // Execute layout and function callbacks after DOM is ready
+            // FIX: guard missing viewer
+            const viewerEl = document.querySelector('div.iweby-viewer');
+            thisInstance.viewerWidth = viewerEl ? (parseInt(viewerEl.offsetWidth, 10) || 0) : 0;
+
             setTimeout(function() {
                 document.body.style.setProperty('--iscrollbar-width', (window.innerWidth - thisInstance.viewerWidth + 'px'));
-                
+
                 setViewMode(thisInstance.viewerWidth);
-                
                 thisInstance.responsive();
                 thisInstance.responsiveTable();
-                
+
                 safeCallFunc('iwebyCommonLayout', thisInstance.viewerWidth);
                 safeCallFunc('iwebyLayout', thisInstance.viewerWidth);
                 safeCallFunc('iwebyChildLayout', thisInstance.viewerWidth);
@@ -205,13 +225,13 @@ class iwebyKit {
                 safeCallFunc('iwebyFunc');
                 safeCallFunc('iwebyChildFunc');
                 safeCallFunc('iwebyExtraFunc');
-                
+
                 thisInstance.copyright();
             }, 100);
         });
 
-        // --- Window Load Complete ---
-        window.onload = function() {
+        // FIX: use addEventListener instead of overwriting window.onload
+        window.addEventListener('load', function() {
             setTimeout(function() {
                 safeCallFunc('iwebyCommonLayoutEnd', thisInstance.viewerWidth);
                 safeCallFunc('iwebyLayoutEnd', thisInstance.viewerWidth);
@@ -223,20 +243,19 @@ class iwebyKit {
                 safeCallFunc('iwebyChildEnd');
                 safeCallFunc('iwebyExtraEnd');
             }, 100);
-        };
+        });
 
         // --- Window Resize ---
         window.addEventListener('resize', function() {
             clearTimeout(thisInstance.timer);
             thisInstance.timer = setTimeout(() => {
-                if (thisInstance.viewerWidth !== parseInt(document.querySelector('div.iweby-viewer').offsetWidth)) {
-                    thisInstance.viewerWidth = parseInt(document.querySelector('div.iweby-viewer').offsetWidth);
-
+                const viewerEl = document.querySelector('div.iweby-viewer');
+                const newWidth = viewerEl ? (parseInt(viewerEl.offsetWidth, 10) || 0) : 0;
+                if (thisInstance.viewerWidth !== newWidth) {
+                    thisInstance.viewerWidth = newWidth;
                     setViewMode(thisInstance.viewerWidth);
-                    
                     thisInstance.responsive();
                     thisInstance.responsiveTable();
-                    
                     safeCallFunc('iwebyCommonLayout', thisInstance.viewerWidth);
                     safeCallFunc('iwebyLayout', thisInstance.viewerWidth);
                     safeCallFunc('iwebyChildLayout', thisInstance.viewerWidth);
@@ -255,7 +274,7 @@ class iwebyKit {
                 safeCallFunc('iwebyExtraScroll', window.scrollY);
             }, 100);
         });
-        
+
         return thisInstance;
     }
 
@@ -265,8 +284,11 @@ class iwebyKit {
     initBody() {
         const thisInstance = this;
 
-        // Add core class to body
         document.body.classList.add('iweby');
+
+        // FIX: declare font-related references before the click handler uses them
+        const fontSizeClasses = ['small-font', 'middle-font', 'large-font'];
+        const fontButtons = document.querySelectorAll('a.font-switch');
 
         // Wrap all elements except script, noscript, and style in iweby-viewer container
         const wrapper = document.createElement('div');
@@ -277,9 +299,13 @@ class iwebyKit {
                 if (!['SCRIPT', 'NOSCRIPT', 'STYLE'].includes(node.tagName.toUpperCase())) {
                     wrapper.appendChild(node);
                 }
-            }
-            else if (node.nodeType === Node.COMMENT_NODE) {
+            } else if (node.nodeType === Node.COMMENT_NODE) {
                 wrapper.appendChild(node);
+            } else if (node.nodeType === Node.TEXT_NODE) {
+                // FIX: preserve non-whitespace text nodes
+                if (node.textContent.trim() !== '') {
+                    wrapper.appendChild(node);
+                }
             }
         });
         if (wrapper.childNodes.length > 0) {
@@ -290,39 +316,37 @@ class iwebyKit {
         document.addEventListener('click', function(e) {
             const target = e.target;
 
-            // Handle anchor clicks
             if (target.closest('a')) {
                 const href = target.closest('a').getAttribute('href');
-                if (!thisInstance.isValue(href) || 
-                    thisInstance.isMatch(href, '#') || 
-                    thisInstance.isMatch(href, 'javascript:void(0);')  || 
+                if (!thisInstance.isValue(href) ||
+                    thisInstance.isMatch(href, '#') ||
+                    thisInstance.isMatch(href, 'javascript:void(0);') ||
                     thisInstance.isMatch(href, 'javascript:void(0)')) {
                     e.preventDefault();
-                    
+
                     // Hide tips message
                     if (target.closest('div.iweby-tips-message')) {
-                        target.closest('div.iweby-tips-message').classList.remove('error');
-                        target.closest('div.iweby-tips-message').classList.remove('success');
-                        target.closest('div.iweby-tips-message').innerHTML = '';
-                    } 
-                    
+                        const tips = target.closest('div.iweby-tips-message');
+                        tips.classList.remove('error');
+                        tips.classList.remove('success');
+                        tips.innerHTML = '';
+                    }
                     // Reset autocomplete input
                     else if (target.closest('a.fill-reset')) {
-                        const fillID = target.closest('div.iweby-input-autocomplete').querySelector('input.fill-id');
-                        const fillText = target.closest('div.iweby-input-autocomplete').querySelector('input.fill-text');
-                        const fillReset = target.closest('div.iweby-input-autocomplete').querySelector('a.fill-reset');
+                        const ac = target.closest('div.iweby-input-autocomplete');
+                        const fillID = ac.querySelector('input.fill-id');
+                        const fillText = ac.querySelector('input.fill-text');
+                        const fillReset = ac.querySelector('a.fill-reset');
                         fillID.value = '';
                         fillText.value = '';
                         fillText.readOnly = false;
-                        fillReset.remove();
+                        if (fillReset) fillReset.remove();
 
-                        // Callback
                         const removeCallBack = fillID.getAttribute('data-rfunc');
-                        if ((typeof window[removeCallBack]) === 'function') {
+                        if (typeof window[removeCallBack] === 'function') {
                             window[removeCallBack](fillID);
                         }
-                    } 
-                    
+                    }
                     // Change page font size
                     else if (target.closest('a.font-switch')) {
                         const newFontSize = target.getAttribute('data-size');
@@ -330,35 +354,31 @@ class iwebyKit {
                             thisInstance.setCookie('iweb_font_size', newFontSize);
                             document.documentElement.classList.remove(...fontSizeClasses);
                             document.documentElement.classList.add(newFontSize + '-font');
-                            fontButtons.forEach(function(e) {
-                                e.classList.toggle('current', thisInstance.isMatch(e.getAttribute('data-size'), newFontSize));
+                            fontButtons.forEach(function(el) {
+                                el.classList.toggle('current',
+                                    thisInstance.isMatch(el.getAttribute('data-size'), newFontSize));
                             });
                         }
                     }
-                    
                     // Toggle expand area visibility
                     else if (target.closest('a.control-stretch') && target.closest('div.widget.expand')) {
-                        if (target.closest('div.widget.expand').classList.contains('show')) {
-                            target.closest('div.widget.expand').classList.remove('show');
-                        } 
-                        else {
-                            target.closest('div.widget.expand').classList.add('show');
-                        }
+                        const expand = target.closest('div.widget.expand');
+                        expand.classList.toggle('show');
                     }
                 }
             }
 
             // Toggle password visibility
             if (target.closest('button.switch-pwd-type')) {
-                const InputPwd = target.closest('div.iweby-input').querySelector('input');
-                const ShowIconPwd = target.closest('div.iweby-input').querySelector('i.show');
-                const HideIconPwd = target.closest('div.iweby-input').querySelector('i.hide');
+                const inputWrap = target.closest('div.iweby-input');
+                const InputPwd = inputWrap.querySelector('input');
+                const ShowIconPwd = inputWrap.querySelector('i.show');
+                const HideIconPwd = inputWrap.querySelector('i.hide');
                 if (thisInstance.isMatch(InputPwd.type, 'password')) {
                     InputPwd.type = 'text';
                     ShowIconPwd.style.display = 'block';
                     HideIconPwd.style.display = 'none';
-                } 
-                else {
+                } else {
                     InputPwd.type = 'password';
                     ShowIconPwd.style.display = 'none';
                     HideIconPwd.style.display = 'block';
@@ -367,34 +387,32 @@ class iwebyKit {
 
             // Hide autocomplete options when clicking outside
             if (!target.closest('div.iweby-input-autocomplete')) {
-                document.querySelectorAll('div.iweby-input-autocomplete ul.fill-options').forEach(function(e1) {
-                    e1.remove();
+                document.querySelectorAll('div.iweby-input-autocomplete ul.fill-options').forEach(function(el) {
+                    el.remove();
                 });
             }
 
             // Toggle select options visibility
             if (!target.closest('div.iweby-select')) {
-                document.querySelectorAll('div.iweby-select').forEach(function(e1) {
-                    e1.classList.remove('show');
+                document.querySelectorAll('div.iweby-select').forEach(function(el) {
+                    el.classList.remove('show');
                 });
-            } 
-            else {
-                const virtualOptions = target.closest('div.iweby-select').querySelector('div.virtual > div.options > ul');
+            } else {
+                const virtualOptions = target.closest('div.iweby-select')
+                    .querySelector('div.virtual > div.options > ul');
                 if (thisInstance.isValue(virtualOptions)) {
                     if (target.closest('a.result')) {
-                        if (target.closest('div.iweby-select').classList.contains('show')) {
-                            target.closest('div.iweby-select').classList.remove('show');
-                        } 
-                        else {
-                            target.closest('div.iweby-select').classList.add('show');
-                        }
+                        target.closest('div.iweby-select').classList.toggle('show');
                     }
-                    
+
                     // Close other select dropdowns
                     document.querySelectorAll('div.iweby-select').forEach(function(otherSelector) {
                         const otherOptions = otherSelector.querySelector('div.virtual > div.options > ul');
                         if (otherOptions) {
-                            if (!thisInstance.isMatch(otherOptions.getAttribute('data-index'), virtualOptions.getAttribute('data-index'))) {
+                            if (!thisInstance.isMatch(
+                                otherOptions.getAttribute('data-index'),
+                                virtualOptions.getAttribute('data-index')
+                            )) {
                                 otherSelector.classList.remove('show');
                             }
                         }
@@ -402,11 +420,11 @@ class iwebyKit {
 
                     // Handle option selection
                     if (target.closest('a') && target.closest('li.node')) {
-                        const isMultiple = target.closest('div.iweby-select').classList.contains('iweby-select-multiple');
-                        const selectElement = target.closest('div.iweby-select').querySelector('div.real > select');
+                        const selectWrap = target.closest('div.iweby-select');
+                        const isMultiple = selectWrap.classList.contains('iweby-select-multiple');
+                        const selectElement = selectWrap.querySelector('div.real > select');
                         let selectedOptions = [];
-                        
-                        // Handle multiple selection
+
                         if (isMultiple) {
                             selectElement.querySelectorAll('option').forEach(function(optionGroup) {
                                 if (optionGroup.children.length > 0) {
@@ -415,8 +433,7 @@ class iwebyKit {
                                             selectedOptions.push(option.value.toString());
                                         }
                                     });
-                                }
-                                else if (optionGroup.selected) {
+                                } else if (optionGroup.selected) {
                                     selectedOptions.push(optionGroup.value.toString());
                                 }
                             });
@@ -424,41 +441,23 @@ class iwebyKit {
                             const selectedValue = (target.getAttribute('data-value') || '').toString();
                             if (!selectedOptions.includes(selectedValue)) {
                                 selectedOptions.push(selectedValue);
-                            } 
-                            else {
-                                selectedOptions = selectedOptions.filter(function(value) {
-                                    return value !== selectedValue;
-                                });
+                            } else {
+                                selectedOptions = selectedOptions.filter(v => v !== selectedValue);
                             }
 
-                            // Update the select element with selected options
                             selectElement.querySelectorAll('option').forEach(function(option) {
-                                if (selectedOptions.includes(option.value.toString())) {
-                                    option.selected = true;
-                                } 
-                                else {
-                                    option.selected = false;
-                                }
+                                option.selected = selectedOptions.includes(option.value.toString());
                             });
-                            selectElement.dispatchEvent(new Event('change', {
-                                bubbles: true
-                            }));
-
-                        }
-                        
-                        // Handle single selection
-                        else {
-                            target.closest('div.iweby-select').classList.remove('show');
+                            selectElement.dispatchEvent(new Event('change', { bubbles: true }));
+                        } else {
+                            selectWrap.classList.remove('show');
                             selectElement.value = (target.getAttribute('data-value') || '');
-                            selectElement.dispatchEvent(new Event('change', {
-                                bubbles: true
-                            }));
+                            selectElement.dispatchEvent(new Event('change', { bubbles: true }));
                         }
                     }
-                } 
-                else {
-                    document.querySelectorAll('div.iweby-select').forEach(function(otherSelect) {
-                        otherSelect.classList.remove('show');
+                } else {
+                    document.querySelectorAll('div.iweby-select').forEach(function(el) {
+                        el.classList.remove('show');
                     });
                 }
             }
@@ -467,24 +466,20 @@ class iwebyKit {
         // --- Document Input Handler ---
         document.addEventListener('input', function(e) {
             const target = e.target;
-            // Remove error state on input
+
             if (target.closest('div.iweby-input')) {
                 target.closest('div.iweby-input').classList.remove('error');
                 const oriSmallTips = target.closest('div.iweby-input').querySelector('small.tips');
-                if (oriSmallTips) {
-                    oriSmallTips.remove();
-                }
+                if (oriSmallTips) oriSmallTips.remove();
             }
 
-            // Color code synchronization
             if (target.closest('div.iweby-input-color')) {
                 if (thisInstance.isMatch(target.type, 'color')) {
                     const inputColorCode = target.closest('div.iweby-input-color').querySelector('input[type="text"]');
                     if (/^#[0-9A-F]{6}$/i.test(target.value)) {
                         inputColorCode.value = target.value;
                     }
-                } 
-                else {
+                } else {
                     const input = target.closest('div.iweby-input-color').querySelector('input[type="color"]');
                     if (!target.value.startsWith('#')) {
                         target.value = '#' + target.value;
@@ -494,151 +489,113 @@ class iwebyKit {
                     }
                 }
             }
-            
             // Autocomplete search
             else if (target.closest('div.iweby-input-autocomplete') && target.closest('input.fill-text')) {
                 clearTimeout(thisInstance.timer);
                 thisInstance.timer = setTimeout(() => {
-                    // Remove error, tips & options list
-                    target.closest('div.iweby-input-autocomplete').classList.remove('error');
-                    const oriSmallTips = target.closest('div.iweby-input-autocomplete').querySelector('small.tips');
-                    if (oriSmallTips) {
-                        oriSmallTips.remove();
-                    }
-                    const oriFillOptions = target.closest('div.iweby-input-autocomplete').querySelector('ul.fill-options');
-                    if(oriFillOptions) {
-                        oriFillOptions.remove();
-                    }
+                    const ac = target.closest('div.iweby-input-autocomplete');
+                    ac.classList.remove('error');
+                    const oriSmallTips = ac.querySelector('small.tips');
+                    if (oriSmallTips) oriSmallTips.remove();
+                    const oriFillOptions = ac.querySelector('ul.fill-options');
+                    if (oriFillOptions) oriFillOptions.remove();
 
-                    // Gather extra parameters
                     let extraPayload = {};
                     for (let i = 1; i <= 5; i++) {
-                        let param = target.closest('div.iweby-input-autocomplete').querySelector('input.fill-id').getAttribute('data-param' + i);
+                        const param = ac.querySelector('input.fill-id').getAttribute('data-param' + i);
                         if (thisInstance.isValue(param)) {
-                            let [key, value] = param.split(':');
+                            const [key, value] = param.split(':');
                             extraPayload[key] = value;
                         }
                     }
 
-                    // Prepare request
                     const keywords = target.value;
-                    const url = target.closest('div.iweby-input-autocomplete').querySelector('input.fill-id').getAttribute('data-url');
+                    const url = ac.querySelector('input.fill-id').getAttribute('data-url');
                     const requestData = {
                         url: url,
-                        payload: Object.assign({
-                            keywords: keywords
-                        }, extraPayload),
+                        payload: Object.assign({ keywords: keywords }, extraPayload),
                         showBusy: false
                     };
 
-                    // Search and display results
                     if (thisInstance.isValue(keywords)) {
                         thisInstance.doRequest(requestData, function(responseData) {
                             if (thisInstance.isValue(responseData)) {
                                 responseData = Object.values(responseData);
-
-                                // Create options list
                                 const fillOptions = document.createElement('ul');
                                 fillOptions.classList.add('fill-options');
                                 responseData.forEach(function(value) {
                                     const li = document.createElement('li');
                                     const a = document.createElement('a');
                                     a.setAttribute('data-id', value.id);
-                                    a.setAttribute('data-value', (thisInstance.isValue(value.value)?value.value:value.name));
+                                    a.setAttribute('data-value',
+                                        thisInstance.isValue(value.value) ? value.value : value.name);
                                     a.textContent = value.name;
                                     a.addEventListener('click', thisInstance.deBounce(function(e1) {
-                                        const target = e1.target;
-                                        const orifillReset = target.closest('div.iweby-input-autocomplete').querySelector('a.fill-reset');
-                                        if(orifillReset) {
-                                            orifillReset.remove();
-                                        }
+                                        const clicked = e1.target.closest('a');
+                                        const acInner = clicked.closest('div.iweby-input-autocomplete');
+                                        const orifillReset = acInner.querySelector('a.fill-reset');
+                                        if (orifillReset) orifillReset.remove();
 
-                                        // Set id input & search input
-                                        const fillID = target.closest('div.iweby-input-autocomplete').querySelector('input.fill-id');
-                                        const fillText = target.closest('div.iweby-input-autocomplete').querySelector('input.fill-text');
-                                        fillID.value = (target.getAttribute('data-id') || '');
-                                        fillText.value = (target.getAttribute('data-value') || '');
+                                        const fillID = acInner.querySelector('input.fill-id');
+                                        const fillText = acInner.querySelector('input.fill-text');
+                                        fillID.value = (clicked.getAttribute('data-id') || '');
+                                        fillText.value = (clicked.getAttribute('data-value') || '');
                                         fillText.readOnly = true;
 
-                                        // Create reset button
                                         const fillReset = document.createElement('a');
                                         fillReset.classList.add('fill-reset');
-
-                                        // Create Reset icon
                                         const fillResetIcon = document.createElement('i');
                                         fillResetIcon.classList.add('fa', 'fa-times');
                                         fillResetIcon.style.color = '#d73d32';
-
-                                        // Append elements
                                         fillReset.appendChild(fillResetIcon);
-                                        fillID.closest('div.iweby-input-autocomplete').appendChild(fillReset);
+                                        acInner.appendChild(fillReset);
 
-                                        // Remove error, tips & options list
-                                        fillID.closest('div.iweby-input-autocomplete').classList.remove('error');
-                                        const oriSmallTips = fillID.closest('div.iweby-input-autocomplete').querySelector('small.tips');
-                                        if(oriSmallTips) {
-                                            oriSmallTips.remove();
-                                        }
-                                        const oriFillOptions = fillID.closest('div.iweby-input-autocomplete').querySelector('ul.fill-options');
-                                        if(oriFillOptions) {
-                                            oriFillOptions.remove();
-                                        }
+                                        acInner.classList.remove('error');
+                                        const oriTips = acInner.querySelector('small.tips');
+                                        if (oriTips) oriTips.remove();
+                                        const oriOpts = acInner.querySelector('ul.fill-options');
+                                        if (oriOpts) oriOpts.remove();
 
-                                        // Callback
                                         const selectCallBack = fillID.getAttribute('data-sfunc');
-                                        if ((typeof window[selectCallBack]) === 'function') {
+                                        if (typeof window[selectCallBack] === 'function') {
                                             window[selectCallBack](fillID.value, fillID);
                                         }
                                     }));
 
-                                    // Append elements
                                     li.appendChild(a);
                                     fillOptions.appendChild(li);
                                 });
-
-                                // Append elements
-                                target.closest('div.iweby-input-autocomplete').appendChild(fillOptions);
-                            } 
-                            else {
+                                ac.appendChild(fillOptions);
+                            } else {
                                 const fillOptions = document.createElement('ul');
                                 fillOptions.classList.add('fill-options');
                                 const li = document.createElement('li');
                                 li.classList.add('empty');
                                 li.textContent = thisInstance.language[thisInstance.currentLangCode]['noRecordFound'];
                                 fillOptions.appendChild(li);
-
-                                // Append elements
-                                target.closest('div.iweby-input-autocomplete').appendChild(fillOptions);
+                                ac.appendChild(fillOptions);
                             }
                         });
                     }
                 }, 1000);
-            } 
-            
+            }
             // Select search filter
             else if (target.closest('div.iweby-select') && target.closest('li.filter')) {
                 const fkw = target.value;
-                
-                // Find all node elements
+                const selectWrap = target.closest('div.iweby-select');
                 if (thisInstance.isValue(fkw)) {
-                    target.closest('div.iweby-select').querySelectorAll('div.virtual > div.options ul > li.node > a').forEach(function(anchor) {
+                    selectWrap.querySelectorAll('div.virtual > div.options ul > li.node > a').forEach(function(anchor) {
                         const textContent = anchor.textContent || anchor.innerText;
                         if (textContent.toLowerCase().indexOf(fkw.toLowerCase()) > -1) {
                             anchor.parentElement.classList.remove('hide');
                             const parentNode = anchor.closest('li.node-parent');
-                            if (parentNode) {
-                                parentNode.classList.remove('hide');
-                            }
-                        }
-                        else {
+                            if (parentNode) parentNode.classList.remove('hide');
+                        } else {
                             anchor.parentElement.classList.add('hide');
                         }
                     });
-                } 
-                
-                // If filter is empty, remove 'hide' class from all node elements
-                else {
-                    target.closest('div.iweby-select').querySelectorAll('div.virtual > div.options ul > li.node').forEach(function(nodeElement) {
+                } else {
+                    selectWrap.querySelectorAll('div.virtual > div.options ul > li.node').forEach(function(nodeElement) {
                         nodeElement.classList.remove('hide');
                     });
                 }
@@ -648,167 +605,159 @@ class iwebyKit {
         // --- Document Change Handler ---
         document.addEventListener('change', function(e) {
             const target = e.target;
-                
+
             // Virtual select synchronization
             if (target.closest('div.iweby-select')) {
                 let selectedOptions = [];
                 let selectedOptionLabel = '';
 
-                // Remove error & tips
-                target.closest('div.iweby-select').classList.remove('error');
-                const oriSmallTips = target.closest('div.iweby-select').querySelector('small.tips');
-                if(oriSmallTips) {
-                    oriSmallTips.remove();
-                } 
+                const selectWrap = target.closest('div.iweby-select');
+                selectWrap.classList.remove('error');
+                const oriSmallTips = selectWrap.querySelector('small.tips');
+                if (oriSmallTips) oriSmallTips.remove();
 
-                // Traverse through the options
                 Array.from(target.querySelectorAll('option')).forEach(function(option) {
                     if (option.children.length > 0) {
                         Array.from(option.children).forEach(function(childOption) {
-                            if (childOption.selected) {
-                                selectedOptions.push(childOption.value.toString());
-                            }
+                            if (childOption.selected) selectedOptions.push(childOption.value.toString());
                         });
-                    }
-                    else {
-                        if (option.selected) {
-                            selectedOptions.push(option.value.toString());
-                        }
+                    } else if (option.selected) {
+                        selectedOptions.push(option.value.toString());
                     }
                 });
 
-                // Find and update the corresponding virtual options
-                if (target.closest('div.iweby-select').querySelectorAll('div.virtual > div.options ul > li > a').length > 0) {
-                    target.closest('div.iweby-select').querySelectorAll('div.virtual > div.options ul > li > a').forEach(function(anchor) {
+                if (selectWrap.querySelectorAll('div.virtual > div.options ul > li > a').length > 0) {
+                    selectWrap.querySelectorAll('div.virtual > div.options ul > li > a').forEach(function(anchor) {
                         const optionValue = anchor.getAttribute('data-value');
                         if (thisInstance.isValue(optionValue)) {
-                            if (!thisInstance.isMatch(selectedOptions.indexOf(optionValue), -1)) {
+                            if (selectedOptions.indexOf(optionValue) !== -1) {
                                 anchor.parentElement.classList.add('node-selected');
-                                if (thisInstance.isValue(selectedOptionLabel)) {
-                                    selectedOptionLabel += ', ';
-                                }
+                                if (thisInstance.isValue(selectedOptionLabel)) selectedOptionLabel += ', ';
                                 selectedOptionLabel += anchor.textContent;
-                            }
-                            else {
+                            } else {
                                 anchor.parentElement.classList.remove('node-selected');
                             }
                         }
                     });
 
-                    // Set the default option label if none selected
                     if (!thisInstance.isValue(selectedOptionLabel)) {
-                        selectedOptionLabel = ((thisInstance.isValue(target.getAttribute('data-default'))) ? target.getAttribute('data-default') : thisInstance.language[thisInstance.currentLangCode]['pleaseSelect']);
+                        selectedOptionLabel = thisInstance.isValue(target.getAttribute('data-default'))
+                            ? target.getAttribute('data-default')
+                            : thisInstance.language[thisInstance.currentLangCode]['pleaseSelect'];
                     }
 
-                    // Update the virtual result label
-                    target.closest('div.iweby-select').querySelector('div.virtual > a.result').innerHTML = selectedOptionLabel;
-                }
-            } 
-            
-            // File input preview
-            else if (target.closest('div.iweby-input-file') && !target.closest('div.iweby-files-dropzone')) {
-                const filePreviewArea = target.closest('div.iweby-input-file').querySelector('div.preview');
-                if(filePreviewArea) {
-                    filePreviewArea.remove();
-                }
-                if(target.files.length > 0) {
-                    let selectedFiles = Array.from(target.files);
-                    const previewArea = document.createElement('div');
-                    previewArea.classList.add('preview');
-                    selectedFiles.forEach(function(file, i) {
-                        const blockdiv = document.createElement('div');
-                        const span = document.createElement('span');
-                        span.innerHTML = file.name;
-                        span.addEventListener('click', function(e) {
-                            e.stopPropagation();
-                            const blobURL = URL.createObjectURL(file);
-                            window.open(blobURL, '_blank');
-                        });
-
-                        const deleteBtn = document.createElement('a');
-                        deleteBtn.setAttribute('data-index', i);
-                        deleteBtn.innerHTML = '<i class="fa fa-times" aria-hidden="true"></i>';
-                        
-                        deleteBtn.addEventListener('click', function(e){
-                            const btnTarget = e.target;
-                            const inputTarget = btnTarget.closest('div.iweby-input-file').querySelector('input[type="file"]');
-
-                            selectedFiles.splice(target.getAttribute('data-index'), 1);
-                            btnTarget.closest('div').remove();
-                            
-                            const newInput = inputTarget.cloneNode(false);
-                            const dt = new DataTransfer();
-                            selectedFiles.forEach(file => dt.items.add(file));
-                            newInput.files = dt.files;
-
-                            inputTarget.parentNode.replaceChild(newInput, inputTarget);
-                        });
-                        
-                        blockdiv.appendChild(span);
-                        blockdiv.appendChild(deleteBtn);
-                        previewArea.appendChild(blockdiv);
-                    });
-                    
-                    target.closest('div.iweby-input-file').appendChild(previewArea);
+                    // FIX: use textContent to avoid XSS
+                    selectWrap.querySelector('div.virtual > a.result').textContent = selectedOptionLabel;
                 }
             }
-            
+            // File input preview
+            else if (target.closest('div.iweby-input-file') && !target.closest('div.iweby-files-dropzone')) {
+                const wrapper = target.closest('div.iweby-input-file');
+                renderFilePreview(wrapper);
+            }
             // Checkbox synchronization
             else if (target.closest('div.iweby-checkbox')) {
-                const relatedObject = document.querySelectorAll('input[type="checkbox"][name="' + (target.name) + '"]');
+                const relatedObject = document.querySelectorAll(
+                    'input[type="checkbox"][name="' + target.name + '"]'
+                );
                 relatedObject.forEach(function(relatedCheckbox) {
-                    relatedCheckbox.closest('div.iweby-checkbox').classList.remove('checked');
-                    if (relatedCheckbox.checked) {
-                        relatedCheckbox.closest('div.iweby-checkbox').classList.add('checked');
-                    }
-                    relatedCheckbox.closest('div.iweby-checkbox').classList.remove('error');
+                    const cbWrap = relatedCheckbox.closest('div.iweby-checkbox');
+                    cbWrap.classList.toggle('checked', relatedCheckbox.checked);
+                    cbWrap.classList.remove('error');
                 });
-
-                // Remove tips
                 if (target.closest('div.iweby-checkbox-set')) {
                     const oriSmallTips = target.closest('div.iweby-checkbox-set').querySelector('small.tips');
-                    if(oriSmallTips) {
-                        oriSmallTips.remove();
-                    }
+                    if (oriSmallTips) oriSmallTips.remove();
                 }
-            } 
-            
+            }
             // Radio synchronization
             else if (target.closest('div.iweby-radio')) {
                 const selectedValue = target.value;
-                const relatedObject = document.querySelectorAll('input[type="radio"][name="' + (target.name) + '"]');
+                const relatedObject = document.querySelectorAll(
+                    'input[type="radio"][name="' + target.name + '"]'
+                );
                 relatedObject.forEach(function(relatedRadio) {
+                    const rbWrap = relatedRadio.closest('div.iweby-radio');
                     if (thisInstance.isMatch(relatedRadio.value, selectedValue)) {
                         relatedRadio.checked = true;
-                        relatedRadio.closest('div.iweby-radio').classList.add('checked');
-                    }
-                    else {
+                        rbWrap.classList.add('checked');
+                    } else {
                         relatedRadio.checked = false;
-                        relatedRadio.closest('div.iweby-radio').classList.remove('checked');
+                        rbWrap.classList.remove('checked');
                     }
-                    relatedRadio.closest('div.iweby-radio').classList.remove('error');
+                    rbWrap.classList.remove('error');
                 });
-
-                // Remove tips
                 if (target.closest('div.iweby-radio-set')) {
                     const oriSmallTips = target.closest('div.iweby-radio-set').querySelector('small.tips');
-                    if(oriSmallTips) {
-                        oriSmallTips.remove();
-                    }
+                    if (oriSmallTips) oriSmallTips.remove();
                 }
             }
         });
 
         // --- Font Size Initialization ---
-        const fontSizeClasses = ['small-font', 'middle-font', 'large-font'];
-        const defaultFontSize = (thisInstance.getCookie('iweb_font_size'));
-        const fontButtons = document.querySelectorAll('a.font-switch');
+        const defaultFontSize = thisInstance.getCookie('iweb_font_size');
         if (thisInstance.isValue(defaultFontSize)) {
             document.documentElement.classList.remove(...fontSizeClasses);
             document.documentElement.classList.add(defaultFontSize + '-font');
             fontButtons.forEach(function(btn) {
-                btn.classList.toggle('current', thisInstance.isMatch(btn.getAttribute('data-size'), defaultFontSize));
+                btn.classList.toggle('current',
+                    thisInstance.isMatch(btn.getAttribute('data-size'), defaultFontSize));
             });
+        }
+
+        /**
+         * FIX: extracted file preview renderer so deletion re-renders consistently.
+         * @param {HTMLElement} wrapper - The div.iweby-input-file container
+         */
+        function renderFilePreview(wrapper) {
+            const inputEl = wrapper.querySelector('input[type="file"]');
+            if (!inputEl) return;
+
+            const oldPreview = wrapper.querySelector('div.preview');
+            if (oldPreview) oldPreview.remove();
+
+            const files = Array.from(inputEl.files || []);
+            if (files.length === 0) return;
+
+            const previewArea = document.createElement('div');
+            previewArea.classList.add('preview');
+
+            files.forEach(function(file, i) {
+                const blockdiv = document.createElement('div');
+                const span = document.createElement('span');
+                // FIX: textContent instead of innerHTML
+                span.textContent = file.name;
+                span.addEventListener('click', function(ev) {
+                    ev.stopPropagation();
+                    const blobURL = URL.createObjectURL(file);
+                    window.open(blobURL, '_blank', 'noopener,noreferrer');
+                });
+
+                const deleteBtn = document.createElement('a');
+                deleteBtn.setAttribute('data-index', i);
+                deleteBtn.innerHTML = '<i class="fa fa-times" aria-hidden="true"></i>';
+                deleteBtn.addEventListener('click', function(ev) {
+                    ev.stopPropagation();
+                    const idx = parseInt(deleteBtn.getAttribute('data-index'), 10);
+                    const currentFiles = Array.from(inputEl.files || []);
+                    if (!Number.isNaN(idx) && idx >= 0 && idx < currentFiles.length) {
+                        currentFiles.splice(idx, 1);
+                    }
+                    const newInput = inputEl.cloneNode(false);
+                    const dt = new DataTransfer();
+                    currentFiles.forEach(f => dt.items.add(f));
+                    newInput.files = dt.files;
+                    inputEl.parentNode.replaceChild(newInput, inputEl);
+                    // Re-render to keep data-index in sync
+                    renderFilePreview(wrapper);
+                });
+
+                blockdiv.appendChild(span);
+                blockdiv.appendChild(deleteBtn);
+                previewArea.appendChild(blockdiv);
+            });
+
+            wrapper.appendChild(previewArea);
         }
     }
 
@@ -817,26 +766,26 @@ class iwebyKit {
      */
     initComponent() {
         const thisInstance = this;
-        
-        // Beautify components
+
         thisInstance.inputBox();
         thisInstance.selectBox();
         thisInstance.checkBox();
         thisInstance.radioBox();
+
         setTimeout(function() {
             thisInstance.iframe();
             thisInstance.video();
             thisInstance.responsive();
         }, 500);
-        
+
         // Set flex gap
         const uls = document.querySelectorAll('ul.iweby-flex');
-        if(uls.length > 0) {
+        if (uls.length > 0) {
             uls.forEach(ul => {
                 const gap = ul.dataset.gap;
                 if (thisInstance.isNumber(gap)) {
                     if (!ul.classList.contains('inited')) {
-                        ul.style.gap = Math.max(0, parseInt(gap, 0)) + 'px';
+                        ul.style.gap = Math.max(0, parseInt(gap, 10)) + 'px';
                         ul.removeAttribute('data-gap');
                         ul.classList.add('inited');
                     }
@@ -846,7 +795,7 @@ class iwebyKit {
 
         // Insert clear div before & after into editor div
         const editors = document.querySelectorAll('div.iweby-editor');
-        if(editors.length > 0) {
+        if (editors.length > 0) {
             editors.forEach(editor => {
                 if (!editor.classList.contains('inited')) {
                     const clearBefore = document.createElement('div');
@@ -861,22 +810,21 @@ class iwebyKit {
                 }
             });
         }
-        
+
         // Initialize responsive table
         const rtable = document.querySelectorAll('table.iweby-table');
-        if(rtable.length > 0) {
+        if (rtable.length > 0) {
             rtable.forEach(function(table) {
                 table.querySelectorAll('th, td').forEach(cell => {
                     const wrapper = document.createElement('div');
                     while (cell.firstChild) {
-                      wrapper.appendChild(cell.firstChild);
+                        wrapper.appendChild(cell.firstChild);
                     }
                     cell.appendChild(wrapper);
                 });
             });
         }
-        
-        // Initialize forms
+
         thisInstance.initForm();
     }
 
@@ -888,7 +836,6 @@ class iwebyKit {
     inputBox(inputObject, callBack) {
         const thisInstance = this;
 
-        // Default to selecting all relevant elements if none provided
         if (!thisInstance.isValue(inputObject)) {
             const defaultInput = [
                 'input[type="text"]',
@@ -909,19 +856,23 @@ class iwebyKit {
         if (inputObject.length > 0) {
             inputObject.forEach(function(input) {
                 if (!input.closest('div.iweby-input')) {
-                    // Create div and move the input into it
                     const inputType = input.type;
-                    const isAutocomplete = (thisInstance.isMatch(input.getAttribute('data-autocomplete'), 1) || thisInstance.isMatch(input.getAttribute('data-autocomplete'), true));
+                    const isAutocomplete = (
+                        thisInstance.isMatch(input.getAttribute('data-autocomplete'), 1) ||
+                        thisInstance.isMatch(input.getAttribute('data-autocomplete'), true)
+                    );
                     const wrapperDiv = document.createElement('div');
                     wrapperDiv.classList.add('iweby-input');
-                    wrapperDiv.classList.add((isAutocomplete ? 'iweby-input-autocomplete' : 'iweby-input-' + (thisInstance.isValue(input.type) ? input.type : 'text')));
+                    wrapperDiv.classList.add(
+                        isAutocomplete
+                            ? 'iweby-input-autocomplete'
+                            : 'iweby-input-' + (thisInstance.isValue(input.type) ? input.type : 'text')
+                    );
                     input.parentNode.insertBefore(wrapperDiv, input);
                     wrapperDiv.appendChild(input);
 
-                    // Add additional elements to the input
                     if (!isAutocomplete) {
                         if (thisInstance.isMatch(inputType, 'password')) {
-                            // Create password switch type button
                             const BtnSwitchType = document.createElement('button');
                             BtnSwitchType.type = 'button';
                             BtnSwitchType.classList.add('switch-pwd-type');
@@ -933,17 +884,13 @@ class iwebyKit {
                             eyeIcon.classList.add('fa', 'fa-eye', 'show');
                             eyeIcon.style.display = 'none';
 
-                            // Append elements
                             BtnSwitchType.appendChild(eyeSlashIcon);
                             BtnSwitchType.appendChild(eyeIcon);
                             wrapperDiv.appendChild(BtnSwitchType);
-                        }
-                        else if (thisInstance.isMatch(inputType, 'color')) {
-                            // Set color input
+                        } else if (thisInstance.isMatch(inputType, 'color')) {
                             input.style.position = 'relative';
                             input.style.zIndex = 1;
 
-                            // Create color code input
                             const inputColorCode = document.createElement('input');
                             inputColorCode.type = 'text';
                             inputColorCode.maxLength = 7;
@@ -954,21 +901,19 @@ class iwebyKit {
                             inputColorCode.style.right = '0px';
                             inputColorCode.style.bottom = '0px';
                             inputColorCode.style.paddingLeft = '42px';
-
-                            // Append elements
                             wrapperDiv.appendChild(inputColorCode);
                         }
-                    }
-                    else {
-                        // Create search input
-                        const validationArray = (thisInstance.isValue(input.getAttribute('data-validation'))?(input.getAttribute('data-validation').toString().split('|')):[]);
-                        const canNew = (thisInstance.isMatch(input.getAttribute('data-cannew'), 1)) ? true : false;
+                    } else {
+                        const validationArray = thisInstance.isValue(input.getAttribute('data-validation'))
+                            ? input.getAttribute('data-validation').toString().split('|')
+                            : [];
+                        const canNew = thisInstance.isMatch(input.getAttribute('data-cannew'), 1);
 
                         const fillText = document.createElement('input');
                         fillText.type = 'text';
                         if (canNew) {
                             fillText.name = input.name.toString().replace(/(\w+)(\[\])?$/, '$1_txt$2');
-                            if ((validationArray.includes('required'))) {
+                            if (validationArray.includes('required')) {
                                 fillText.setAttribute('data-validation', 'required');
                             }
                         }
@@ -978,10 +923,8 @@ class iwebyKit {
                         fillText.style.display = 'block';
                         fillText.style.width = '100%';
                         fillText.autocomplete = 'off';
-                        
                         wrapperDiv.appendChild(fillText);
 
-                        // Create reset button
                         const defaultText = input.getAttribute('data-default');
                         input.removeAttribute('data-default');
                         if (thisInstance.isValue(defaultText)) {
@@ -992,17 +935,12 @@ class iwebyKit {
 
                             const fillReset = document.createElement('a');
                             fillReset.classList.add('fill-reset');
-
-                            // Create Reset icon
                             const fillResetIcon = document.createElement('i');
                             fillResetIcon.classList.add('fa', 'fa-times');
-
-                            // Append elements
                             fillReset.appendChild(fillResetIcon);
                             wrapperDiv.appendChild(fillReset);
                         }
 
-                        // Hide input
                         input.type = 'hidden';
                         input.classList.add('fill-id');
                         input.removeAttribute('data-validation');
@@ -1010,30 +948,24 @@ class iwebyKit {
                         input.removeAttribute('data-autocomplete');
                     }
 
-                    // Set input styles
-                    input.style.display = (thisInstance.isMatch(inputType, 'color') ? 'inline-block' : 'block');
-                    input.style.width = (thisInstance.isMatch(inputType, 'color') ? '36px' : '100%');
+                    input.style.display = thisInstance.isMatch(inputType, 'color') ? 'inline-block' : 'block';
+                    input.style.width = thisInstance.isMatch(inputType, 'color') ? '36px' : '100%';
                     input.autocomplete = 'off';
                 }
             });
         }
 
-        // Initialize date picker
         if (!thisInstance.isValue(thisInstance.datePicker)) {
             thisInstance.datePicker = new iDatePicker(thisInstance.currentLangCode);
         }
         thisInstance.datePicker.render('input[type="date"]');
 
-        // Initialize time picker
         if (!thisInstance.isValue(thisInstance.timePicker)) {
             thisInstance.timePicker = new iTimePicker();
         }
         thisInstance.timePicker.render('input[type="time"]');
 
-        // Callback
-        if ((typeof callBack) === 'function') {
-            callBack();
-        }
+        if (typeof callBack === 'function') callBack();
     }
 
     /**
@@ -1044,7 +976,6 @@ class iwebyKit {
     selectBox(selectObject, callBack) {
         const thisInstance = this;
 
-        // Default to selecting all relevant elements if none provided
         if (!thisInstance.isValue(selectObject)) {
             selectObject = document.querySelectorAll('select');
         }
@@ -1052,19 +983,27 @@ class iwebyKit {
         if (selectObject.length > 0) {
             selectObject.forEach(function(select, selectIndex) {
                 if (!select.closest('div.iweby-select')) {
-                    // Get config
-                    const isMultiple = ((thisInstance.isMatch(select.multiple, 1) || thisInstance.isMatch(select.multiple, true)) ? true : false);
-                    const isVirtual = ((thisInstance.isMatch(select.getAttribute('data-virtual'), 1) || thisInstance.isMatch(select.getAttribute('data-virtual'), true)) ? true : false);
-                    const isFilter = ((thisInstance.isMatch(select.getAttribute('data-filter'), 1) || thisInstance.isMatch(select.getAttribute('data-filter'), true)) ? true : false);
-                    const isPositionTop = ((thisInstance.isMatch(select.getAttribute('data-top'), 1) || thisInstance.isMatch(select.getAttribute('data-top'), true)) ? true : false);
+                    const isMultiple = (
+                        thisInstance.isMatch(select.multiple, 1) ||
+                        thisInstance.isMatch(select.multiple, true)
+                    );
+                    const isVirtual = (
+                        thisInstance.isMatch(select.getAttribute('data-virtual'), 1) ||
+                        thisInstance.isMatch(select.getAttribute('data-virtual'), true)
+                    );
+                    const isFilter = (
+                        thisInstance.isMatch(select.getAttribute('data-filter'), 1) ||
+                        thisInstance.isMatch(select.getAttribute('data-filter'), true)
+                    );
+                    const isPositionTop = (
+                        thisInstance.isMatch(select.getAttribute('data-top'), 1) ||
+                        thisInstance.isMatch(select.getAttribute('data-top'), true)
+                    );
 
                     if (isVirtual) {
-                        // Create div & move the select into div
                         const wrapperDiv = document.createElement('div');
                         wrapperDiv.classList.add('iweby-select');
-                        if (isMultiple) {
-                            wrapperDiv.classList.add('iweby-select-multiple');
-                        };
+                        if (isMultiple) wrapperDiv.classList.add('iweby-select-multiple');
 
                         const realDiv = document.createElement('div');
                         realDiv.classList.add('real', 'hidden');
@@ -1075,7 +1014,6 @@ class iwebyKit {
                         realDiv.parentNode.insertBefore(wrapperDiv, realDiv);
                         wrapperDiv.appendChild(realDiv);
 
-                        // Create a virtual div & move the result section into div
                         let virtualSelect = '';
                         const virtualDiv = document.createElement('div');
                         virtualDiv.classList.add('virtual');
@@ -1085,38 +1023,29 @@ class iwebyKit {
                         resultLink.textContent = virtualSelect;
                         virtualDiv.appendChild(resultLink);
 
-                        // Create options list
                         const optionsDiv = document.createElement('div');
                         optionsDiv.classList.add('options');
-                        if (isPositionTop) {
-                            optionsDiv.classList.add('top');
-                        }
+                        if (isPositionTop) optionsDiv.classList.add('top');
                         const optionsList = document.createElement('ul');
                         optionsList.setAttribute('data-index', 'iss' + selectIndex);
 
-                        // Create filter input
                         if (isFilter) {
                             const filterLi = document.createElement('li');
                             filterLi.classList.add('filter');
-
                             const placeHolderText = (select.getAttribute('data-placeHolder') || '');
                             const filterInput = document.createElement('input');
                             filterInput.id = 'fkw_' + selectIndex;
                             filterInput.type = 'text';
                             filterInput.placeholder = placeHolderText.trim();
-
-                            // Append elements
                             filterLi.appendChild(filterInput);
                             optionsList.appendChild(filterLi);
                         }
 
-                        // Loop through options and create the list
                         if (select.children.length > 0) {
                             Array.from(select.children).forEach(function(optionGroup) {
                                 if (optionGroup.children.length > 0) {
                                     const parentLi = document.createElement('li');
                                     parentLi.classList.add('node', 'node-parent');
-
                                     const parentLink = document.createElement('a');
                                     parentLink.textContent = optionGroup.getAttribute('label');
                                     parentLi.appendChild(parentLink);
@@ -1129,25 +1058,18 @@ class iwebyKit {
                                             if (option.selected) {
                                                 childLi.classList.add('node-selected');
                                                 childLi.setAttribute('data-ori', 'selected');
-                                                virtualSelect += (virtualSelect ? ', ' : '');
-                                                virtualSelect += option.textContent;
+                                                virtualSelect += (virtualSelect ? ', ' : '') + option.textContent;
                                             }
-
                                             const childLink = document.createElement('a');
                                             childLink.setAttribute('data-value', option.value);
                                             childLink.textContent = option.textContent;
-
-                                            // Append elements
                                             childLi.appendChild(childLink);
                                             childUl.appendChild(childLi);
                                         }
                                     });
-
-                                    // Append elements
                                     parentLi.appendChild(childUl);
                                     optionsList.appendChild(parentLi);
-                                }
-                                else {
+                                } else {
                                     const singleLi = document.createElement('li');
                                     singleLi.classList.add('node');
                                     const singleLink = document.createElement('a');
@@ -1156,30 +1078,25 @@ class iwebyKit {
                                     if (optionGroup.selected) {
                                         singleLi.classList.add('node-selected');
                                         singleLi.setAttribute('data-ori', 'selected');
-                                        virtualSelect += (virtualSelect ? ', ' : '');
-                                        virtualSelect += optionGroup.textContent;
+                                        virtualSelect += (virtualSelect ? ', ' : '') + optionGroup.textContent;
                                     }
-
-                                    // Append elements
                                     singleLi.appendChild(singleLink);
                                     optionsList.appendChild(singleLi);
                                 }
                             });
                         }
 
-                        // Set the default select text if nothing is selected
                         if (!thisInstance.isValue(virtualSelect)) {
-                            virtualSelect = (thisInstance.isValue(select.getAttribute('data-default')) ? select.getAttribute('data-default') : thisInstance.language[thisInstance.currentLangCode]['pleaseSelect']);
+                            virtualSelect = thisInstance.isValue(select.getAttribute('data-default'))
+                                ? select.getAttribute('data-default')
+                                : thisInstance.language[thisInstance.currentLangCode]['pleaseSelect'];
                         }
                         resultLink.textContent = virtualSelect;
 
-                        // Append elements
                         optionsDiv.appendChild(optionsList);
                         virtualDiv.appendChild(optionsDiv);
                         wrapperDiv.appendChild(virtualDiv);
-                    }
-                    else {
-                        // Create div & move the select into the div
+                    } else {
                         const wrapperDiv = document.createElement('div');
                         wrapperDiv.classList.add('iweby-select');
                         const realDiv = document.createElement('div');
@@ -1192,17 +1109,13 @@ class iwebyKit {
                         wrapperDiv.appendChild(realDiv);
                     }
 
-                    // Remove select Attribute
                     select.removeAttribute('data-virtual');
                     select.removeAttribute('data-filter');
                 }
             });
         }
 
-        // Callback
-        if ((typeof callBack) === 'function') {
-            callBack();
-        }
+        if (typeof callBack === 'function') callBack();
     }
 
     /**
@@ -1213,7 +1126,6 @@ class iwebyKit {
     checkBox(checkboxObject, callBack) {
         const thisInstance = this;
 
-        // Default to selecting all relevant elements if none provided
         if (!thisInstance.isValue(checkboxObject)) {
             checkboxObject = document.querySelectorAll('input[type="checkbox"]');
         }
@@ -1222,15 +1134,10 @@ class iwebyKit {
             checkboxObject.forEach(function(checkbox) {
                 if (!checkbox.closest('div.iweby-checkbox')) {
                     const findCheckboxLabel = checkbox.nextElementSibling;
-
-                    // Create div
                     const wrapperDiv = document.createElement('div');
                     wrapperDiv.classList.add('iweby-checkbox');
-                    if (checkbox.checked) {
-                        wrapperDiv.classList.add('checked');
-                    }
+                    if (checkbox.checked) wrapperDiv.classList.add('checked');
 
-                    // Move the checkbox into div and then append label next to it
                     checkbox.parentNode.insertBefore(wrapperDiv, checkbox);
                     wrapperDiv.appendChild(checkbox);
                     if (findCheckboxLabel && thisInstance.isMatch(findCheckboxLabel.tagName, 'label')) {
@@ -1241,10 +1148,7 @@ class iwebyKit {
             });
         }
 
-        // Callback
-        if ((typeof callBack) === 'function') {
-            callBack();
-        }
+        if (typeof callBack === 'function') callBack();
     }
     
     /**
@@ -1255,34 +1159,20 @@ class iwebyKit {
      */
     setCheckBox(checkboxObject, isChecked = false, callBack) {
         const thisInstance = this;
-        
+
         if (thisInstance.isValue(checkboxObject)) {
             if (checkboxObject instanceof Element) {
                 checkboxObject.checked = isChecked;
-                if(checkboxObject.checked) {
-                    checkboxObject.parentElement.classList.add('checked');
-                }
-                else {
-                    checkboxObject.parentElement.classList.remove('checked');
-                }
-            }
-            else if (checkboxObject instanceof NodeList) {
+                checkboxObject.parentElement.classList.toggle('checked', checkboxObject.checked);
+            } else if (checkboxObject instanceof NodeList) {
                 checkboxObject.forEach(checkbox => {
                     checkbox.checked = isChecked;
-                    if(checkbox.checked) {
-                        checkbox.parentElement.classList.add('checked');
-                    }
-                    else {
-                        checkbox.parentElement.classList.remove('checked');
-                    }
+                    checkbox.parentElement.classList.toggle('checked', checkbox.checked);
                 });
             }
         }
-        
-        // Callback
-        if ((typeof callBack) === 'function') {
-            callBack();
-        }
+
+        if (typeof callBack === 'function') callBack();
     }
 
     /**
@@ -1293,7 +1183,6 @@ class iwebyKit {
     radioBox(radioObject, callBack) {
         const thisInstance = this;
 
-        // Default to selecting all relevant elements if none provided
         if (!thisInstance.isValue(radioObject)) {
             radioObject = document.querySelectorAll('input[type="radio"]');
         }
@@ -1302,15 +1191,10 @@ class iwebyKit {
             radioObject.forEach(function(radio) {
                 if (!radio.closest('div.iweby-radio')) {
                     const findRadioLabel = radio.nextElementSibling;
-
-                    // Create div
                     const wrapperDiv = document.createElement('div');
                     wrapperDiv.classList.add('iweby-radio');
-                    if (radio.checked) {
-                        wrapperDiv.classList.add('checked');
-                    }
+                    if (radio.checked) wrapperDiv.classList.add('checked');
 
-                    // Move the radio into div and then append label next to it
                     radio.parentNode.insertBefore(wrapperDiv, radio);
                     wrapperDiv.appendChild(radio);
                     if (findRadioLabel && thisInstance.isMatch(findRadioLabel.tagName, 'label')) {
@@ -1321,10 +1205,7 @@ class iwebyKit {
             });
         }
 
-        // Callback
-        if ((typeof callBack) === 'function') {
-            callBack();
-        }
+        if (typeof callBack === 'function') callBack();
     }
     
     /**
@@ -1335,61 +1216,47 @@ class iwebyKit {
      */
     setRadioBox(radioObject, isChecked = false, callBack) {
         const thisInstance = this;
-        
+
         if (thisInstance.isValue(radioObject)) {
             if (radioObject instanceof Element) {
                 radioObject.checked = isChecked;
-                if(radioObject.checked) {
-                    radioObject.parentElement.classList.add('checked');
-                }
-                else {
-                    radioObject.parentElement.classList.remove('checked');
-                }
-            }
-            else if (radioObject instanceof NodeList) {
+                radioObject.parentElement.classList.toggle('checked', radioObject.checked);
+            } else if (radioObject instanceof NodeList) {
                 radioObject.forEach(radio => {
                     radio.checked = isChecked;
-                    if(radio.checked) {
-                        radio.parentElement.classList.add('checked');
-                    }
-                    else {
-                        radio.parentElement.classList.remove('checked');
-                    }
+                    radio.parentElement.classList.toggle('checked', radio.checked);
                 });
             }
         }
-        
-        // Callback
-        if ((typeof callBack) === 'function') {
-            callBack();
-        }
+
+        if (typeof callBack === 'function') callBack();
     }
     
     /**
      * Adds required field indicators (*) to labels
      */
     setLabelDot() {
-        document.querySelectorAll('input[data-validation], select[data-validation], textarea[data-validation]').forEach(input => {
-            const validation = input.getAttribute('data-validation');
-            let id = (input.id || input.name);
-            if (id) {
-                if(input.classList.contains('fill-text')) {
-                   id = id.replace(/_txt$/, '');
-                }
-                const label = document.querySelector(`label[for="${id}"]`);
-                if (validation.includes('required')) {
-                    if (label && !label.innerHTML.includes('*')) {
-                        label.innerHTML += ' <small class="required-red-dot">*</small>';
+        document.querySelectorAll('input[data-validation], select[data-validation], textarea[data-validation]')
+            .forEach(input => {
+                const validation = input.getAttribute('data-validation');
+                let id = (input.id || input.name);
+                if (id) {
+                    if (input.classList.contains('fill-text')) {
+                        id = id.replace(/_txt$/, '');
+                    }
+                    const label = document.querySelector(`label[for="${id}"]`);
+                    if (validation.includes('required')) {
+                        if (label && !label.innerHTML.includes('*')) {
+                            label.innerHTML += ' <small class="required-red-dot">*</small>';
+                        }
+                    } else {
+                        if (label && label.innerHTML.includes('*')) {
+                            const starRegex = /\s*<small class="required-red-dot">\*<\/small>/;
+                            label.innerHTML = label.innerHTML.replace(starRegex, '').trim();
+                        }
                     }
                 }
-                else {
-                    if (label && label.innerHTML.includes('*')) {
-                        const starRegex = /\s*<small class="required-red-dot">\*<\/small>/;
-                        label.innerHTML = label.innerHTML.replace(starRegex, '').trim();
-                    }
-                }
-            }
-        });
+            });
     }
     
     /**
@@ -1401,14 +1268,10 @@ class iwebyKit {
         const thisInstance = this;
 
         if (thisInstance.isValue(element)) {
-            // Get all specified tags within the given element
-            let elements = null;
             ['iframe', 'video', 'object', 'embed'].forEach(function(value) {
-                elements = document.querySelectorAll(element + ' ' + value);
+                const elements = document.querySelectorAll(element + ' ' + value);
                 elements.forEach(function(e) {
-                    // Check if the parent does not have the class 'iweby-responsive'
                     if (!e.closest('div.iweby-responsive')) {
-                        // Wrap the element in a div with 'iweby-responsive' class
                         const wrapper = document.createElement('div');
                         wrapper.className = 'iweby-responsive';
                         wrapper.setAttribute('data-width', (e.getAttribute('width') || e.offsetWidth));
@@ -1420,10 +1283,8 @@ class iwebyKit {
                     }
                 });
             });
-            
-            if ((typeof callBack) === 'function') {
-                callBack();
-            }
+
+            if (typeof callBack === 'function') callBack();
         }
     }
     
@@ -1433,35 +1294,43 @@ class iwebyKit {
      */
     video(callBack) {
         const thisInstance = this;
-        
+
         const elements = document.querySelectorAll('video.iweby-video');
         elements.forEach(async function(e) {
             if (!e.closest('div.iweby-video')) {
                 e.removeAttribute('controls');
-                
-                const included_rdiv = (thisInstance.isValue(e.closest('div.iweby-responsive')));
+
+                const included_rdiv = thisInstance.isValue(e.closest('div.iweby-responsive'));
                 const wrapper = document.createElement('div');
                 wrapper.className = 'iweby-video iweby-responsive';
                 wrapper.setAttribute('data-width', (e.getAttribute('width') || e.offsetWidth));
                 wrapper.setAttribute('data-height', (e.getAttribute('height') || e.offsetHeight));
 
-                if (!thisInstance.isValue(e.querySelector('source').getAttribute('src')) && thisInstance.isValue(e.getAttribute('data-source'))) {
+                // FIX: guard missing <source> element
+                const sourceEl = e.querySelector('source');
+                if (sourceEl &&
+                    !thisInstance.isValue(sourceEl.getAttribute('src')) &&
+                    thisInstance.isValue(e.getAttribute('data-source'))) {
                     try {
                         const response = await fetch(e.getAttribute('data-source'));
                         const blob = await response.blob();
                         const blobUrl = URL.createObjectURL(blob);
-                        e.querySelector('source').src = blobUrl;
+                        sourceEl.src = blobUrl;
                         e.load();
                         e.addEventListener('canplay', (v) => {
                             setTimeout(function() {
-                                const width = (e.getAttribute('width') || e.offsetWidth);
-                                const height = (e.getAttribute('height') || e.offsetHeight);
-                                if(width <= 0 || height <= 0) {
+                                // FIX: use let instead of const (was reassignment error)
+                                let width = parseInt(e.getAttribute('width') || e.offsetWidth, 10) || 0;
+                                let height = parseInt(e.getAttribute('height') || e.offsetHeight, 10) || 0;
+                                if (width <= 0 || height <= 0) {
                                     width = 300;
                                     height = 250;
                                 }
-                                v.target.closest('div.iweby-video').setAttribute('data-width', width);
-                                v.target.closest('div.iweby-video').setAttribute('data-height', height);
+                                const videoWrapper = v.target.closest('div.iweby-video');
+                                if (videoWrapper) {
+                                    videoWrapper.setAttribute('data-width', width);
+                                    videoWrapper.setAttribute('data-height', height);
+                                }
                                 thisInstance.responsive();
                             }, 500);
                         });
@@ -1475,14 +1344,26 @@ class iwebyKit {
                     v.preventDefault();
                 });
                 e.addEventListener('loadedmetadata', (v) => {
-                    v.target.closest('div.iweby-video').querySelector('span.v-duration').textContent = thisInstance.formatTime(0) + ' / ' + thisInstance.formatTime(e.duration);
+                    const durationEl = v.target.closest('div.iweby-video').querySelector('span.v-duration');
+                    if (durationEl) {
+                        durationEl.textContent = thisInstance.formatTime(0) + ' / ' + thisInstance.formatTime(e.duration);
+                    }
                 });
                 e.addEventListener('timeupdate', (v) => {
-                    if(e.duration > 0) {
-                        v.target.closest('div.iweby-video').querySelector('span.v-duration').textContent = thisInstance.formatTime(e.currentTime) + ' / ' + thisInstance.formatTime(e.duration);
-                        v.target.closest('div.iweby-video').querySelector('input.v-progress-bar').value = (e.currentTime / e.duration) * 100;
-                        if(parseInt(e.currentTime) >= parseInt(e.duration)) {
-                            v.target.closest('div.iweby-video').querySelector('button.v-play-btn').innerHTML = '<svg viewBox="0 0 20 20" fill="#ffffff" stroke="#ffffff"><path d="M2.067,0.043C2.21-0.028,2.372-0.008,2.493,0.085l13.312,8.503c0.094,0.078,0.154,0.191,0.154,0.313 c0,0.12-0.061,0.237-0.154,0.314L2.492,17.717c-0.07,0.057-0.162,0.087-0.25,0.087l-0.176-0.04 c-0.136-0.065-0.222-0.207-0.222-0.361V0.402C1.844,0.25,1.93,0.107,2.067,0.043z"></path></svg>';
+                    if (e.duration > 0) {
+                        const durEl = v.target.closest('div.iweby-video').querySelector('span.v-duration');
+                        if (durEl) {
+                            durEl.textContent = thisInstance.formatTime(e.currentTime) + ' / ' + thisInstance.formatTime(e.duration);
+                        }
+                        const progEl = v.target.closest('div.iweby-video').querySelector('input.v-progress-bar');
+                        if (progEl) {
+                            progEl.value = (e.currentTime / e.duration) * 100;
+                        }
+                        if (parseInt(e.currentTime) >= parseInt(e.duration)) {
+                            const playEl = v.target.closest('div.iweby-video').querySelector('button.v-play-btn');
+                            if (playEl) {
+                                playEl.innerHTML = '<svg viewBox="0 0 20 20" fill="#ffffff" stroke="#ffffff"><path d="M2.067,0.043C2.21-0.028,2.372-0.008,2.493,0.085l13.312,8.503c0.094,0.078,0.154,0.191,0.154,0.313 c0,0.12-0.061,0.237-0.154,0.314L2.492,17.717c-0.07,0.057-0.162,0.087-0.25,0.087l-0.176-0.04 c-0.136-0.065-0.222-0.207-0.222-0.361V0.402C1.844,0.25,1.93,0.107,2.067,0.043z"></path></svg>';
+                            }
                         }
                     }
                 });
@@ -1490,10 +1371,9 @@ class iwebyKit {
                 if (!included_rdiv) {
                     e.parentNode.insertBefore(wrapper, e);
                     wrapper.appendChild(e);
-                }
-                else {
+                } else {
                     e.closest('div.iweby-responsive').classList.add('iweby-video');
-                } 
+                }
 
                 const controls = document.createElement('div');
                 controls.className = 'controls';
@@ -1509,11 +1389,12 @@ class iwebyKit {
                     const video = target.closest('div.iweby-video').querySelector('video');
                     if (video.paused) {
                         video.play();
-                        target.closest('div.iweby-video').querySelector('button.v-play-btn').innerHTML = '<svg viewBox="0 0 26 24" fill="#ffffff" stroke="#ffffff"><path fill-rule="evenodd" clip-rule="evenodd" d="M5.163 3.819C5 4.139 5 4.559 5 5.4v13.2c0 .84 0 1.26.163 1.581a1.5 1.5 0 0 0 .656.655c.32.164.74.164 1.581.164h.2c.84 0 1.26 0 1.581-.163a1.5 1.5 0 0 0 .656-.656c.163-.32.163-.74.163-1.581V5.4c0-.84 0-1.26-.163-1.581a1.5 1.5 0 0 0-.656-.656C8.861 3 8.441 3 7.6 3h-.2c-.84 0-1.26 0-1.581.163a1.5 1.5 0 0 0-.656.656zm9 0C14 4.139 14 4.559 14 5.4v13.2c0 .84 0 1.26.164 1.581a1.5 1.5 0 0 0 .655.655c.32.164.74.164 1.581.164h.2c.84 0 1.26 0 1.581-.163a1.5 1.5 0 0 0 .655-.656c.164-.32.164-.74.164-1.581V5.4c0-.84 0-1.26-.163-1.581a1.5 1.5 0 0 0-.656-.656C17.861 3 17.441 3 16.6 3h-.2c-.84 0-1.26 0-1.581.163a1.5 1.5 0 0 0-.655.656z" fill="#ffffff"></path></svg>';
-                    }
-                    else {
+                        target.closest('div.iweby-video').querySelector('button.v-play-btn').innerHTML =
+                            '<svg viewBox="0 0 26 24" fill="#ffffff" stroke="#ffffff"><path fill-rule="evenodd" clip-rule="evenodd" d="M5.163 3.819C5 4.139 5 4.559 5 5.4v13.2c0 .84 0 1.26.163 1.581a1.5 1.5 0 0 0 .656.655c.32.164.74.164 1.581.164h.2c.84 0 1.26 0 1.581-.163a1.5 1.5 0 0 0 .656-.656c.163-.32.163-.74.163-1.581V5.4c0-.84 0-1.26-.163-1.581a1.5 1.5 0 0 0-.656-.656C8.861 3 8.441 3 7.6 3h-.2c-.84 0-1.26 0-1.581.163a1.5 1.5 0 0 0-.656.656zm9 0C14 4.139 14 4.559 14 5.4v13.2c0 .84 0 1.26.164 1.581a1.5 1.5 0 0 0 .655.655c.32.164.74.164 1.581.164h.2c.84 0 1.26 0 1.581-.163a1.5 1.5 0 0 0 .655-.656c.164-.32.164-.74.164-1.581V5.4c0-.84 0-1.26-.163-1.581a1.5 1.5 0 0 0-.656-.656C17.861 3 17.441 3 16.6 3h-.2c-.84 0-1.26 0-1.581.163a1.5 1.5 0 0 0-.655.656z" fill="#ffffff"></path></svg>';
+                    } else {
                         video.pause();
-                        target.closest('div.iweby-video').querySelector('button.v-play-btn').innerHTML = '<svg viewBox="0 0 20 20" fill="#ffffff" stroke="#ffffff"><path d="M2.067,0.043C2.21-0.028,2.372-0.008,2.493,0.085l13.312,8.503c0.094,0.078,0.154,0.191,0.154,0.313 c0,0.12-0.061,0.237-0.154,0.314L2.492,17.717c-0.07,0.057-0.162,0.087-0.25,0.087l-0.176-0.04 c-0.136-0.065-0.222-0.207-0.222-0.361V0.402C1.844,0.25,1.93,0.107,2.067,0.043z"></path></svg>';
+                        target.closest('div.iweby-video').querySelector('button.v-play-btn').innerHTML =
+                            '<svg viewBox="0 0 20 20" fill="#ffffff" stroke="#ffffff"><path d="M2.067,0.043C2.21-0.028,2.372-0.008,2.493,0.085l13.312,8.503c0.094,0.078,0.154,0.191,0.154,0.313 c0,0.12-0.061,0.237-0.154,0.314L2.492,17.717c-0.07,0.057-0.162,0.087-0.25,0.087l-0.176-0.04 c-0.136-0.065-0.222-0.207-0.222-0.361V0.402C1.844,0.25,1.93,0.107,2.067,0.043z"></path></svg>';
                     }
                 });
                 playDiv.appendChild(playBtn);
@@ -1532,12 +1413,7 @@ class iwebyKit {
                 soundBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="#ffffff"><path d="M3 11V13M6 8V16M9 10V14M12 7V17M15 4V20M18 9V15M21 11V13" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
                 soundBtn.addEventListener('click', function(e) {
                     const target = e.target;
-                    if (target.closest('div').querySelector('div.volume').classList.contains('show')) {
-                        target.closest('div').querySelector('div.volume').classList.remove('show');
-                    }
-                    else {
-                        target.closest('div').querySelector('div.volume').classList.add('show');
-                    }
+                    target.closest('div').querySelector('div.volume').classList.toggle('show');
                 });
 
                 const volumeDiv = document.createElement('div');
@@ -1565,7 +1441,7 @@ class iwebyKit {
                 fullscreenBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="#ffffff"><path d="M21 9V8C21 5.79086 18.9853 4 16.5 4H15.25M21 15V16C21 18.2091 18.9853 20 16.5 20H15.25M3 15V16C3 18.2091 5.01472 20 7.5 20H8.75M3 9V8C3 5.79086 5.01472 4 7.5 4H8.75" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
                 fullscreenBtn.addEventListener('click', function(e) {
                     const target = e.target;
-                    const target_video = target.closest('div.iweby-video').querySelector('video'); 
+                    const target_video = target.closest('div.iweby-video').querySelector('video');
                     if (target_video.requestFullscreen) {
                         target_video.requestFullscreen();
                     } else if (target_video.mozRequestFullScreen) {
@@ -1593,10 +1469,8 @@ class iwebyKit {
                     video.currentTime = parseFloat((e.target.value / 100) * video.duration);
                     target.closest('div.iweby-video').querySelector('div.volume').classList.remove('show');
                 });
-
                 progressDiv.appendChild(progressRange);
 
-                // Append all
                 controls.appendChild(playDiv);
                 controls.appendChild(durationDiv);
                 controls.appendChild(soundDiv);
@@ -1605,43 +1479,33 @@ class iwebyKit {
 
                 if (!included_rdiv) {
                     wrapper.appendChild(controls);
-                }
-                else {
+                } else {
                     e.closest('div.iweby-responsive').appendChild(controls);
                 }
             }
         });
-        
-        if ((typeof callBack) === 'function') {
-            callBack();
-        }
+
+        if (typeof callBack === 'function') callBack();
     }
 
     /**
      * Makes elements responsive by maintaining aspect ratio
      */
     responsive() {
-        const thisInstance = this;
         const responsiveElements = document.querySelectorAll('div.iweby-responsive');
         if (responsiveElements.length > 0) {
             responsiveElements.forEach(function(e) {
-                let currentWidth = e.clientWidth;
+                const currentWidth = e.clientWidth;
+                // FIX: skip hidden elements; call responsive() again after showing
+                if (currentWidth === 0) return;
+
+                const defineRatioWidth = parseInt(e.getAttribute('data-width'), 10);
+                const defineRatioHeight = parseInt(e.getAttribute('data-height'), 10);
                 let newHeight = 0;
-                let defineRatioWidth = e.getAttribute('data-width');
-                let defineRatioHeight = e.getAttribute('data-height');
-
-                if (thisInstance.isValue(defineRatioWidth) && thisInstance.isValue(defineRatioHeight)) {
-                    if (defineRatioHeight > 0 && defineRatioWidth > 0) {
-                        newHeight = parseInt((currentWidth * defineRatioHeight) / defineRatioWidth);
-                    }
+                if (defineRatioWidth > 0 && defineRatioHeight > 0) {
+                    newHeight = Math.round((currentWidth * defineRatioHeight) / defineRatioWidth);
                 }
-
-                if (newHeight > 0) {
-                    e.style.height = newHeight + 'px';
-                }
-                else {
-                    e.style.height = 'auto';
-                }
+                e.style.height = newHeight > 0 ? newHeight + 'px' : 'auto';
             });
         }
     }
@@ -1652,55 +1516,56 @@ class iwebyKit {
     responsiveTable() {
         const thisInstance = this;
         const rtable = document.querySelectorAll('table.iweby-table');
-        if(rtable.length > 0) {
+        if (rtable.length > 0) {
             rtable.forEach(function(table) {
-                const switch_width = (table.dataset.rw || 800);
+                // FIX: parseInt for numeric comparison; clearer semantics
+                const switch_width = parseInt(table.dataset.rw, 10) || 800;
                 const headerTxts = Array.from(table.querySelectorAll('thead th'), th => th.textContent.trim());
-                if(switch_width >= thisInstance.viewerWidth) {
+                if (thisInstance.viewerWidth <= switch_width) {
                     let headerBackground = [];
                     let headerBackgrounds = [];
-                    if(headerTxts.length > 0 ) {
+                    if (headerTxts.length > 0) {
                         headerBackground = window.getComputedStyle(table.querySelector('thead tr')).backgroundColor;
-                        headerBackgrounds = Array.from(table.querySelectorAll('thead th'), th => window.getComputedStyle(th).backgroundColor);
+                        headerBackgrounds = Array.from(
+                            table.querySelectorAll('thead th'),
+                            th => window.getComputedStyle(th).backgroundColor
+                        );
                         table.classList.add('responsive');
-                    }
-                    else {
+                    } else {
                         table.classList.add('responsive');
                         table.classList.add('non-head');
                     }
-                    table.querySelectorAll('tbody tr').forEach(function (tr) {
+                    table.querySelectorAll('tbody tr').forEach(function(tr) {
                         tr.querySelectorAll('td').forEach(function(td, index) {
-                            if(!thisInstance.isValue(td.querySelector('div.vlabel'))) {
+                            if (!thisInstance.isValue(td.querySelector('div.vlabel'))) {
                                 let setBackground = 'rgba(0, 0, 0, 0)';
-                                if(headerTxts.length > 0 ) {
-                                    setBackground = thisInstance.isMatch((headerBackgrounds[index] || 'rgba(0, 0, 0, 0)'), 'rgba(0, 0, 0, 0)')?headerBackground:(headerBackgrounds[index] || 'rgba(0, 0, 0, 0)');
+                                if (headerTxts.length > 0) {
+                                    setBackground = thisInstance.isMatch((headerBackgrounds[index] || 'rgba(0, 0, 0, 0)'), 'rgba(0, 0, 0, 0)')
+                                        ? headerBackground
+                                        : (headerBackgrounds[index] || 'rgba(0, 0, 0, 0)');
                                 }
                                 const wrapper = document.createElement('div');
                                 wrapper.classList.add('vlabel');
-                                if(headerTxts.length > 0 ) {
+                                if (headerTxts.length > 0) {
                                     wrapper.textContent = (headerTxts[index] || '');
                                 }
-                                if(!thisInstance.isMatch(setBackground, 'rgba(0, 0, 0, 0)')) {
+                                if (!thisInstance.isMatch(setBackground, 'rgba(0, 0, 0, 0)')) {
                                     wrapper.style.background = setBackground;
-                                    const rgb = setBackground.match(/\d+/g).map(Number); // [r, g, b, (a)]
+                                    const rgb = setBackground.match(/\d+/g).map(Number);
                                     const [r, g, b] = rgb;
                                     const brightness = (r * 299 + g * 587 + b * 114) / 1000;
-                                    if(brightness < 128) {
-                                        wrapper.style.color = '#fff';
-                                    }
+                                    if (brightness < 128) wrapper.style.color = '#fff';
                                 }
                                 td.insertBefore(wrapper, td.firstChild);
                             }
                         });
                     });
-                }
-                else {
+                } else {
                     table.classList.remove('responsive');
                     table.classList.remove('non-head');
                     table.querySelectorAll('tbody td').forEach(function(td) {
-                        if(thisInstance.isValue(td.querySelector('div.vlabel'))) {
-                            td.querySelector('div.vlabel').remove();
-                        }
+                        const vlabel = td.querySelector('div.vlabel');
+                        if (thisInstance.isValue(vlabel)) vlabel.remove();
                     });
                 }
             });
@@ -1730,8 +1595,7 @@ class iwebyKit {
      * @param {Function} progressCallBack - Progress callback
      */
     doPost(requestData, callBack, finalCallBack, progressCallBack) {
-        const thisInstance = this;
-        thisInstance.doRequest(requestData, callBack, finalCallBack, progressCallBack);
+        this.doRequest(requestData, callBack, finalCallBack, progressCallBack);
     }
     
     /**
@@ -1742,14 +1606,11 @@ class iwebyKit {
      * @param {Function} progressCallBack - Progress callback
      */
     doFetch(requestData, callBack, finalCallBack, progressCallBack) {
-        const thisInstance = this;
-        
         requestData = Object.assign({
             method: 'GET',
             includedToken: false
         }, requestData);
-        
-        thisInstance.doRequest(requestData, callBack, finalCallBack, progressCallBack);
+        this.doRequest(requestData, callBack, finalCallBack, progressCallBack);
     }
 
     /**
@@ -1771,7 +1632,6 @@ class iwebyKit {
     doRequest(requestData, callBack, finalCallBack, progressCallBack) {
         const thisInstance = this;
 
-        // Merge request data with defaults
         requestData = Object.assign({
             method: 'POST',
             url: '',
@@ -1783,52 +1643,56 @@ class iwebyKit {
             bearerToken: '',
             xAuthToken: ''
         }, requestData);
- 
-        if (requestData.multiThread) {
-            thisInstance.isBusy = false;
+
+        // FIX: use busyCount counter instead of resetting isBusy
+        if (!requestData.multiThread && thisInstance.isBusy) {
+            return;
         }
 
         let formData = null;
-        if (!thisInstance.isBusy && thisInstance.isValue(requestData.url)) {
+        if (thisInstance.isValue(requestData.url)) {
             const localTime = thisInstance.formatDateTime();
-            
+
             if (requestData.method.toUpperCase() === 'GET') {
                 const params = new URLSearchParams();
-                
-                // Append token
-                if(thisInstance.isValue(thisInstance.csrfToken) && thisInstance.isMatch(requestData.includedToken, true)) {
-                    params.append('itoken', window.btoa(thisInstance.md5.hash(thisInstance.csrfToken + '#dt' + localTime) + '%' + localTime));
+
+                if (thisInstance.isValue(thisInstance.csrfToken) && thisInstance.isMatch(requestData.includedToken, true)) {
+                    params.append('itoken', window.btoa(
+                        thisInstance.md5.hash(thisInstance.csrfToken + '#dt' + localTime) + '%' + localTime
+                    ));
                 }
-                
-                // Append payload
+
                 if (requestData.payload) {
-                    for (let key in requestData.payload) {
-                        if (requestData.payload.hasOwnProperty(key)) {
+                    for (const key in requestData.payload) {
+                        if (Object.prototype.hasOwnProperty.call(requestData.payload, key)) {
                             const value = requestData.payload[key];
-                            if (typeof value === 'object') {
-                                for (let subKey in value) {
+                            if (typeof value === 'object' && value !== null) {
+                                for (const subKey in value) {
                                     params.append((key + '[' + subKey + ']'), value[subKey]);
                                 }
-                            } 
-                            else {
+                            } else {
                                 params.append(key, value);
                             }
                         }
                     }
                 }
                 requestData.url += (requestData.url.includes('?') ? '&' : '?') + params.toString();
-            }
-            else {
+            } else {
                 formData = new FormData();
-                
-                // Append token
-                if(thisInstance.isValue(thisInstance.csrfToken) && thisInstance.isMatch(requestData.includedToken, true)) {
-                    formData.append('itoken', window.btoa(thisInstance.md5.hash(thisInstance.csrfToken + '#dt' + localTime) + '%' + localTime));
+
+                if (thisInstance.isValue(thisInstance.csrfToken) && thisInstance.isMatch(requestData.includedToken, true)) {
+                    formData.append('itoken', window.btoa(
+                        thisInstance.md5.hash(thisInstance.csrfToken + '#dt' + localTime) + '%' + localTime
+                    ));
                 }
-                
-                // Append payload recursively (supports nested objects)
+
+                // FIX: handle null/undefined in payload
                 const appendFormData = (formData, data, parentKey = '') => {
-                    if (data && typeof data === 'object' && !(data instanceof File)) {
+                    if (data === null || data === undefined) {
+                        if (parentKey) formData.append(parentKey, '');
+                        return;
+                    }
+                    if (typeof data === 'object' && !(data instanceof File) && !(data instanceof Blob)) {
                         Object.keys(data).forEach(key => {
                             const value = data[key];
                             const fullKey = parentKey ? `${parentKey}[${key}]` : key;
@@ -1841,88 +1705,80 @@ class iwebyKit {
                 appendFormData(formData, requestData.payload);
             }
 
-            // Helper function to safely call if the function is defined
             const safeFinalFunc = () => {
-                thisInstance.isBusy = false;
+                thisInstance.busyCount = Math.max(0, thisInstance.busyCount - 1);
+                thisInstance.isBusy = thisInstance.busyCount > 0;
                 if (!thisInstance.isMatch(requestData.showBusy, 2)) {
                     thisInstance.showBusy(false);
                 }
-
-                // Final Callback
-                if ((typeof finalCallBack) === 'function') {
-                    finalCallBack();
-                }
+                if (typeof finalCallBack === 'function') finalCallBack();
             };
 
-            // Try to send data with progress tracking using XMLHttpRequest
             try {
+                thisInstance.busyCount++;
                 thisInstance.isBusy = true;
-                thisInstance.showBusy(true, ((thisInstance.isMatch(requestData.showBusy, 1) || thisInstance.isMatch(requestData.showBusy, true)) ? 50 : 0));
+                thisInstance.showBusy(true, (
+                    thisInstance.isMatch(requestData.showBusy, 1) ||
+                    thisInstance.isMatch(requestData.showBusy, true)
+                ) ? 50 : 0);
 
-                // Use XMLHttpRequest for progress tracking
                 const xhr = new XMLHttpRequest();
                 xhr.open(requestData.method, requestData.url, true);
 
-                // If the request type is blob, you must tell XHR in advance, otherwise the file download will be corrupted.
                 if (requestData.dataType.toLowerCase() === 'blob') {
                     xhr.responseType = 'blob';
                 }
-                
-                // Standard JWT/Bearer Token
+
                 if (requestData.bearerToken) {
                     xhr.setRequestHeader('Authorization', 'Bearer ' + requestData.bearerToken);
                 }
-                
-                // Use a custom header name (e.g., X-Auth-Token).
                 if (requestData.xAuthToken) {
                     xhr.setRequestHeader('X-Auth-Token', requestData.xAuthToken);
                 }
 
-                // Monitor upload progress
                 xhr.upload.onprogress = function(event) {
                     if (event.lengthComputable) {
                         const percentComplete = Math.ceil((event.loaded / event.total) * 100);
-                        // Progress Callback
-                        if ((typeof progressCallBack) === 'function') {
+                        if (typeof progressCallBack === 'function') {
                             progressCallBack(percentComplete);
                         }
                     }
                 };
 
-                // Handle the response
+                // FIX: no throw inside async callback; unified error handling
                 xhr.onload = function() {
                     safeFinalFunc();
                     if (xhr.status >= 200 && xhr.status < 300) {
                         let responseData;
-                        switch (requestData.dataType.toLowerCase()) {
-                            case 'json':
-                                responseData = JSON.parse(xhr.responseText);
-                                break;
-                            case 'blob':
-                                responseData = xhr.response;
-                                break;
-                            default:
-                                responseData = xhr.responseText;
-                                break;
+                        try {
+                            switch (requestData.dataType.toLowerCase()) {
+                                case 'json':
+                                    responseData = JSON.parse(xhr.responseText);
+                                    break;
+                                case 'blob':
+                                    responseData = xhr.response;
+                                    break;
+                                default:
+                                    responseData = xhr.responseText;
+                                    break;
+                            }
+                        } catch (parseErr) {
+                            console.error('Response parse error:', parseErr);
+                            alert('Invalid server response.');
+                            return;
                         }
-
-                        // Callback
-                        if ((typeof callBack) === 'function') {
-                            callBack(responseData);
-                        }
-                    }
-                    else {
-                        throw new Error(xhr.statusText);
+                        if (typeof callBack === 'function') callBack(responseData);
+                    } else {
+                        console.error('Request failed:', xhr.status, xhr.statusText);
+                        alert(xhr.status + ' ' + xhr.statusText);
                     }
                 };
 
-                // Handle network errors
                 xhr.onerror = function() {
                     safeFinalFunc();
                     alert('Unstable network, please check your network connection.');
                 };
 
-                // Handle server errors
                 xhr.onabort = function() {
                     safeFinalFunc();
                     alert('Request aborted.');
@@ -1933,18 +1789,15 @@ class iwebyKit {
                     alert('Request timed out.');
                 };
 
-                // Send the form data
                 xhr.send(formData);
             } catch (error) {
                 safeFinalFunc();
                 let alertMessage = error.message;
                 if (error.message.includes('NetworkError')) {
                     alertMessage = 'Unstable network, please check your network connection.';
-                } 
-                else if (error.message.includes('404')) {
+                } else if (error.message.includes('404')) {
                     alertMessage = 'The requested page not found.';
-                } 
-                else if (error.message.includes('500')) {
+                } else if (error.message.includes('500')) {
                     alertMessage = 'Internal Server Error.';
                 }
                 alert(alertMessage);
@@ -1960,16 +1813,24 @@ class iwebyKit {
     initForm(formObject) {
         const thisInstance = this;
 
-        // Default to selecting all relevant elements if none provided
         if (!thisInstance.isValue(formObject)) {
             formObject = document.querySelectorAll('form[data-ajax="1"]');
         }
 
         if (formObject.length > 0) {
             formObject.forEach(function(form) {
-                const showTips = ((!thisInstance.isMatch(form.getAttribute('data-showtips'), false)) && (!thisInstance.isMatch(form.getAttribute('data-showtips'), 0)));
-                const busyMode = (thisInstance.isValue(form.getAttribute('data-busy'))) ? form.getAttribute('data-busy') : true;
-                const alertResult = (thisInstance.isValue(form.getAttribute('data-alert'))) ? true : false;
+                const showTips = (
+                    !thisInstance.isMatch(form.getAttribute('data-showtips'), false) &&
+                    !thisInstance.isMatch(form.getAttribute('data-showtips'), 0)
+                );
+                const busyMode = thisInstance.isValue(form.getAttribute('data-busy'))
+                    ? form.getAttribute('data-busy')
+                    : true;
+                // FIX: unify data-alert parsing with data-showtips (exclude false/0)
+                const alertAttr = form.getAttribute('data-alert');
+                const alertResult = thisInstance.isValue(alertAttr)
+                    && !thisInstance.isMatch(alertAttr, false)
+                    && !thisInstance.isMatch(alertAttr, 0);
 
                 form.removeAttribute('data-ajax');
                 form.removeAttribute('data-showtips');
@@ -1978,9 +1839,10 @@ class iwebyKit {
                 form.method = 'post';
                 form.autocomplete = 'off';
 
-                // Bind event for form submit
-                form.addEventListener('submit', thisInstance.deBounce(function() {
-                    // Remove error & tips
+                // FIX: use onceWrapper instead of debounce so submit works immediately
+                form.addEventListener('submit', thisInstance.onceWrapper(function(e) {
+                    e.preventDefault();
+
                     const tipsMessageArea = document.querySelector('div.iweby-tips-message');
                     if (tipsMessageArea) {
                         tipsMessageArea.classList.remove('error');
@@ -1989,9 +1851,9 @@ class iwebyKit {
                     }
 
                     const errorElements = form.querySelectorAll('.error');
-                    errorElements.forEach(function(e) {
-                        if (!e.closest('div.iweby-tips-message')) {
-                            e.classList.remove('error');
+                    errorElements.forEach(function(el) {
+                        if (!el.closest('div.iweby-tips-message')) {
+                            el.classList.remove('error');
                         }
                     });
 
@@ -2000,14 +1862,18 @@ class iwebyKit {
                         tips.remove();
                     });
 
-                    // Do checking before submit
                     let canSubmit = true;
-                    const requiredInputs = form.querySelectorAll('input[data-validation]:not(:disabled), select[data-validation]:not(:disabled), textarea[data-validation]:not(:disabled)');
+                    const requiredInputs = form.querySelectorAll(
+                        'input[data-validation]:not(:disabled), select[data-validation]:not(:disabled), textarea[data-validation]:not(:disabled)'
+                    );
                     if (requiredInputs.length > 0) {
                         requiredInputs.forEach(function(input) {
-                            const validationArray = (input.getAttribute('data-validation').toString().split('|'));
+                            const validationArray = input.getAttribute('data-validation').toString().split('|');
+
                             if (thisInstance.isMatch(input.type, 'checkbox')) {
-                                if (validationArray.includes('required') && input.closest('div.iweby-checkbox-set') && !input.closest('div.iweby-checkbox-set').querySelector('input[type="checkbox"]:checked')) {
+                                if (validationArray.includes('required') &&
+                                    input.closest('div.iweby-checkbox-set') &&
+                                    !input.closest('div.iweby-checkbox-set').querySelector('input[type="checkbox"]:checked')) {
                                     if (showTips && !input.closest('div.iweby-checkbox-set').querySelector('small.tips')) {
                                         const errorTips = document.createElement('small');
                                         errorTips.classList.add('tips');
@@ -2017,9 +1883,10 @@ class iwebyKit {
                                     input.closest('div.iweby-checkbox').classList.add('error');
                                     canSubmit = false;
                                 }
-                            } 
-                            else if (thisInstance.isMatch(input.type, 'radio')) {
-                                if (validationArray.includes('required') && input.closest('div.iweby-radio-set') && !input.closest('div.iweby-radio-set').querySelector('input[type="radio"]:checked')) {
+                            } else if (thisInstance.isMatch(input.type, 'radio')) {
+                                if (validationArray.includes('required') &&
+                                    input.closest('div.iweby-radio-set') &&
+                                    !input.closest('div.iweby-radio-set').querySelector('input[type="radio"]:checked')) {
                                     if (showTips && !input.closest('div.iweby-radio-set').querySelector('small.tips')) {
                                         const errorTips = document.createElement('small');
                                         errorTips.classList.add('tips');
@@ -2029,8 +1896,8 @@ class iwebyKit {
                                     input.closest('div.iweby-radio').classList.add('error');
                                     canSubmit = false;
                                 }
-                            } 
-                            else if (thisInstance.isMatch(input.type, 'select-one') || thisInstance.isMatch(input.type, 'select-multiple')) {
+                            } else if (thisInstance.isMatch(input.type, 'select-one') ||
+                                       thisInstance.isMatch(input.type, 'select-multiple')) {
                                 if (validationArray.includes('required') && !thisInstance.isValue(input.value)) {
                                     if (showTips && !input.closest('div.iweby-select').querySelector('small.tips')) {
                                         const errorTips = document.createElement('small');
@@ -2041,8 +1908,7 @@ class iwebyKit {
                                     input.closest('div.iweby-select').classList.add('error');
                                     canSubmit = false;
                                 }
-                            } 
-                            else {
+                            } else {
                                 if (validationArray.includes('required') && !thisInstance.isValue(input.value)) {
                                     if (showTips && !input.closest('div.iweby-input').querySelector('small.tips')) {
                                         const errorTips = document.createElement('small');
@@ -2052,113 +1918,41 @@ class iwebyKit {
                                     }
                                     input.closest('div.iweby-input').classList.add('error');
                                     canSubmit = false;
-                                } 
-                                else if (thisInstance.isValue(input.value)) {
+                                } else if (thisInstance.isValue(input.value)) {
                                     let nextRegex = true;
-                                    if ((validationArray.includes('number')) && !thisInstance.isNumber(input.value)) {
+                                    const addError = (msgKey) => {
                                         if (showTips && !input.closest('div.iweby-input').querySelector('small.tips')) {
                                             const errorTips = document.createElement('small');
                                             errorTips.classList.add('tips');
-                                            errorTips.textContent = thisInstance.language[thisInstance.currentLangCode]['errorNumberFormat'];
+                                            errorTips.textContent = thisInstance.language[thisInstance.currentLangCode][msgKey];
                                             input.closest('div.iweby-input').appendChild(errorTips);
                                         }
                                         input.closest('div.iweby-input').classList.add('error');
                                         canSubmit = false;
                                         nextRegex = false;
-                                    } 
-                                    else if ((validationArray.includes('email')) && !thisInstance.isEmail(input.value)) {
-                                        if (showTips && !input.closest('div.iweby-input').querySelector('small.tips')) {
-                                            const errorTips = document.createElement('small');
-                                            errorTips.classList.add('tips');
-                                            errorTips.textContent = thisInstance.language[thisInstance.currentLangCode]['errorEmailFormat'];
-                                            input.closest('div.iweby-input').appendChild(errorTips);
-                                        }
-                                        input.closest('div.iweby-input').classList.add('error');
-                                        canSubmit = false;
-                                        nextRegex = false;
-                                    } 
-                                    else if ((validationArray.includes('password')) && !thisInstance.isPassword(input.value)) {
-                                        if (showTips && !input.closest('div.iweby-input').querySelector('small.tips')) {
-                                            const errorTips = document.createElement('small');
-                                            errorTips.classList.add('tips');
-                                            errorTips.textContent = thisInstance.language[thisInstance.currentLangCode]['errorPasswordFormat'];
-                                            input.closest('div.iweby-input').appendChild(errorTips);
-                                        }
-                                        input.closest('div.iweby-input').classList.add('error');
-                                        canSubmit = false;
-                                        nextRegex = false;
-                                    } 
-                                    else if ((validationArray.includes('date')) && !thisInstance.isDate(input.value)) {
-                                        if (showTips && !input.closest('div.iweby-input').querySelector('small.tips')) {
-                                            const errorTips = document.createElement('small');
-                                            errorTips.classList.add('tips');
-                                            errorTips.textContent = thisInstance.language[thisInstance.currentLangCode]['errorDateFormat'];
-                                            input.closest('div.iweby-input').appendChild(errorTips);
-                                        }
-                                        input.closest('div.iweby-input').classList.add('error');
-                                        canSubmit = false;
-                                        nextRegex = false;
-                                    } 
-                                    else if ((validationArray.includes('time')) && !thisInstance.isTime(input.value)) {
-                                        if (showTips && !input.closest('div.iweby-input').querySelector('small.tips')) {
-                                            const errorTips = document.createElement('small');
-                                            errorTips.classList.add('tips');
-                                            errorTips.textContent = thisInstance.language[thisInstance.currentLangCode]['errorTimeFormat'];
-                                            input.closest('div.iweby-input').appendChild(errorTips);
-                                        }
-                                        input.closest('div.iweby-input').classList.add('error');
-                                        canSubmit = false;
-                                        nextRegex = false;
-                                    } 
-                                    else if ((validationArray.includes('ge0'))) {
+                                    };
+
+                                    if (validationArray.includes('number') && !thisInstance.isNumber(input.value)) {
+                                        addError('errorNumberFormat');
+                                    } else if (validationArray.includes('email') && !thisInstance.isEmail(input.value)) {
+                                        addError('errorEmailFormat');
+                                    } else if (validationArray.includes('password') && !thisInstance.isPassword(input.value)) {
+                                        addError('errorPasswordFormat');
+                                    } else if (validationArray.includes('date') && !thisInstance.isDate(input.value)) {
+                                        addError('errorDateFormat');
+                                    } else if (validationArray.includes('time') && !thisInstance.isTime(input.value)) {
+                                        addError('errorTimeFormat');
+                                    } else if (validationArray.includes('ge0')) {
                                         if (!thisInstance.isNumber(input.value)) {
-                                            if (showTips && !input.closest('div.iweby-input').querySelector('small.tips')) {
-                                                const errorTips = document.createElement('small');
-                                                errorTips.classList.add('tips');
-                                                errorTips.textContent = thisInstance.language[thisInstance.currentLangCode]['errorNumberFormat'];
-                                                input.closest('div.iweby-input').appendChild(errorTips);
-                                            }
-                                            input.closest('div.iweby-input').classList.add('error');
-                                            canSubmit = false;
-                                            nextRegex = false;
-                                        } 
-                                        else {
-                                            const regex = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
-                                            if (!regex.test(input.value)) {
-                                                if (showTips && !input.closest('div.iweby-input').querySelector('small.tips')) {
-                                                    const errorTips = document.createElement('small');
-                                                    errorTips.classList.add('tips');
-                                                    errorTips.textContent = thisInstance.language[thisInstance.currentLangCode]['errorGE0'];
-                                                    input.closest('div.iweby-input').appendChild(errorTips);
-                                                }
-                                                input.closest('div.iweby-input').classList.add('error');
-                                                canSubmit = false;
-                                                nextRegex = false;
-                                            }
+                                            addError('errorNumberFormat');
+                                        } else if (!/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(input.value)) {
+                                            addError('errorGE0');
                                         }
-                                    } 
-                                    else if ((validationArray.includes('gt0'))) {
+                                    } else if (validationArray.includes('gt0')) {
                                         if (!thisInstance.isNumber(input.value)) {
-                                            if (showTips && !input.closest('div.iweby-input').querySelector('small.tips')) {
-                                                const errorTips = document.createElement('small');
-                                                errorTips.classList.add('tips');
-                                                errorTips.textContent = thisInstance.language[thisInstance.currentLangCode]['errorNumberFormat'];
-                                                input.closest('div.iweby-input').appendChild(errorTips);
-                                            }
-                                            input.closest('div.iweby-input').classList.add('error');
-                                            canSubmit = false;
-                                            nextRegex = false;
-                                        } 
-                                        else if (parseFloat(input.value) <= 0) {
-                                            if (showTips && !input.closest('div.iweby-input').querySelector('small.tips')) {
-                                                const errorTips = document.createElement('small');
-                                                errorTips.classList.add('tips');
-                                                errorTips.textContent = thisInstance.language[thisInstance.currentLangCode]['errorGT0'];
-                                                input.closest('div.iweby-input').appendChild(errorTips);
-                                            }
-                                            input.closest('div.iweby-input').classList.add('error');
-                                            canSubmit = false;
-                                            nextRegex = false;
+                                            addError('errorNumberFormat');
+                                        } else if (parseFloat(input.value) <= 0) {
+                                            addError('errorGT0');
                                         }
                                     }
 
@@ -2166,7 +1960,9 @@ class iwebyKit {
                                         const regex = new RegExp(input.getAttribute('data-regex'));
                                         const regexError = input.getAttribute('data-error');
                                         if (!regex.test(input.value.toString().toLowerCase())) {
-                                            if (showTips && !input.closest('div.iweby-input').querySelector('small.tips') && thisInstance.isValue(regexError)) {
+                                            if (showTips &&
+                                                !input.closest('div.iweby-input').querySelector('small.tips') &&
+                                                thisInstance.isValue(regexError)) {
                                                 const errorTips = document.createElement('small');
                                                 errorTips.classList.add('tips');
                                                 errorTips.textContent = regexError.toString();
@@ -2181,15 +1977,14 @@ class iwebyKit {
                         });
                     }
 
-                    // Extra checking if need
                     let extraCanSubmit = true;
                     const validationFunc = form.getAttribute('data-vfunc');
-                    if (canSubmit && (typeof window[validationFunc]) === 'function') {
+                    if (canSubmit && typeof window[validationFunc] === 'function') {
                         extraCanSubmit = window[validationFunc](canSubmit);
                     }
 
                     if (canSubmit && extraCanSubmit) {
-                        let requestData = {
+                        const requestData = {
                             method: 'POST',
                             url: form.action,
                             payload: {},
@@ -2198,14 +1993,13 @@ class iwebyKit {
                             showBusy: busyMode
                         };
 
-                        // Iterate over form data
                         const formData = new FormData(form);
                         formData.forEach(function(value, key) {
-                            const regex = /(.*)((\[)(.*)(\]))$/i; // Regular expression
+                            const regex = /(.*)((\[)(.*)(\]))$/i;
                             const match = key.match(regex);
                             if (match) {
-                                let baseName = match[1];
-                                let childIndex = match[4]
+                                const baseName = match[1];
+                                let childIndex = match[4];
                                 if (!requestData.payload[baseName]) {
                                     requestData.payload[baseName] = {};
                                 }
@@ -2213,60 +2007,57 @@ class iwebyKit {
                                     childIndex = Object.keys(requestData.payload[baseName]).length + 1;
                                 }
                                 requestData.payload[baseName][childIndex] = value;
-                            } 
-                            else {
+                            } else {
                                 requestData.payload[key] = value;
                             }
                         });
 
                         thisInstance.doRequest(requestData, function(responseData) {
-                            // Callback
                             const completeFunc = form.getAttribute('data-cfunc');
                             const extraFunc = form.getAttribute('data-efunc');
-                            if ((typeof window[completeFunc]) === 'function') {
+                            if (typeof window[completeFunc] === 'function') {
                                 window[completeFunc](responseData);
-                            } 
-                            else {   
-                                if(thisInstance.isMatch(responseData.status, 200)) {
+                            } else {
+                                if (thisInstance.isMatch(responseData.status, 200)) {
                                     if (thisInstance.isValue(responseData.url)) {
-                                        if (thisInstance.isMatch(alertResult, true) || thisInstance.isMatch(alertResult, 1)) {
+                                        if (alertResult) {
                                             thisInstance.alert(responseData.message, function() {
                                                 if (!thisInstance.isMatch(responseData.url, '#')) {
                                                     window.location.href = responseData.url;
-                                                } 
-                                                else {
+                                                } else {
                                                     window.location.reload();
                                                 }
                                             });
-                                        }
-                                        else {
+                                        } else {
                                             if (!thisInstance.isMatch(responseData.url, '#')) {
                                                 window.location.href = responseData.url;
-                                            } 
-                                            else {
+                                            } else {
                                                 window.location.reload();
                                             }
                                         }
                                         return;
                                     }
                                 }
-                                
-                                thisInstance.tipsMsg(responseData.message, (thisInstance.isValue(responseData.status) && thisInstance.isMatch(responseData.status, 200)));
-                                
-                                if ((typeof window[extraFunc]) === 'function') {
+                                thisInstance.tipsMsg(
+                                    responseData.message,
+                                    (thisInstance.isValue(responseData.status) && thisInstance.isMatch(responseData.status, 200))
+                                );
+                                if (typeof window[extraFunc] === 'function') {
                                     window[extraFunc](responseData);
                                 }
                             }
                         });
-                    } 
-                    else if (!canSubmit && extraCanSubmit) {
+                    } else if (!canSubmit && extraCanSubmit) {
                         const tipsMessageArea = document.querySelector('div.iweby-tips-message');
                         if (tipsMessageArea) {
-                            thisInstance.tipsMsg(thisInstance.language[thisInstance.currentLangCode]['errorRequiredAll'], false);
+                            thisInstance.tipsMsg(
+                                thisInstance.language[thisInstance.currentLangCode]['errorRequiredAll'],
+                                false
+                            );
                         }
                         thisInstance.scrollTo('.error');
                     }
-                    
+
                     return false;
                 }));
 
@@ -2279,50 +2070,35 @@ class iwebyKit {
                                 thisInstance.isMatch(element.type, 'radio') ||
                                 thisInstance.isMatch(element.type, 'select-one') ||
                                 thisInstance.isMatch(element.type, 'select-multiple')) {
-                                element.dispatchEvent(new Event('change', {
-                                    bubbles: true
-                                }));
-                            } 
-                            else {
+                                element.dispatchEvent(new Event('change', { bubbles: true }));
+                            } else {
                                 if (element.closest('div.iweby-input-autocomplete')) {
-                                    // Remove error & tips
-                                    element.closest('div.iweby-input-autocomplete').classList.remove('error');
-                                    const oriSmallTips = element.closest('div.iweby-input-autocomplete').querySelector('small.tips');
-                                    if(oriSmallTips) {
-                                        oriSmallTips.remove();
-                                    }
+                                    const ac = element.closest('div.iweby-input-autocomplete');
+                                    ac.classList.remove('error');
+                                    const oriSmallTips = ac.querySelector('small.tips');
+                                    if (oriSmallTips) oriSmallTips.remove();
 
-                                    const fillID = element.closest('div.iweby-input-autocomplete').querySelector('input.fill-id');
-                                    const fillText = element.closest('div.iweby-input-autocomplete').querySelector('input.fill-text');
-                                    const oriFillReset = element.closest('div.iweby-input-autocomplete').querySelector('a.fill-reset');
-                                    if(oriFillReset) {
-                                        oriFillReset.remove();
-                                    }
+                                    const fillID = ac.querySelector('input.fill-id');
+                                    const fillText = ac.querySelector('input.fill-text');
+                                    const oriFillReset = ac.querySelector('a.fill-reset');
+                                    if (oriFillReset) oriFillReset.remove();
 
-                                    if (thisInstance.isValue(fillText.getAttribute('data-value')) && thisInstance.isValue(fillText.getAttribute('data-default'))) {
+                                    if (thisInstance.isValue(fillText.getAttribute('data-value')) &&
+                                        thisInstance.isValue(fillText.getAttribute('data-default'))) {
                                         fillID.value = fillText.getAttribute('data-value');
                                         fillText.value = fillText.getAttribute('data-default');
                                         fillText.readOnly = false;
 
-                                        // Create reset button
                                         const fillReset = document.createElement('a');
                                         fillReset.classList.add('fill-reset');
-
-                                        // Create Reset icon
                                         const fillResetIcon = document.createElement('i');
-                                        fillResetIcon.classList.add('fa');
-                                        fillResetIcon.classList.add('fa-times');
+                                        fillResetIcon.classList.add('fa', 'fa-times');
                                         fillResetIcon.style.color = '#d73d32';
-
-                                        // Append elements
                                         fillReset.appendChild(fillResetIcon);
-                                        element.closest('div.iweby-input-autocomplete').appendChild(fillReset);
+                                        ac.appendChild(fillReset);
                                     }
-                                } 
-                                else {
-                                    element.dispatchEvent(new Event('input', {
-                                        bubbles: true
-                                    }));
+                                } else {
+                                    element.dispatchEvent(new Event('input', { bubbles: true }));
                                 }
                             }
                         });
@@ -2344,17 +2120,20 @@ class iwebyKit {
     uploader(options, callBack) {
         const thisInstance = this;
 
-        // Create input file
         const fileInput = document.createElement('input');
         fileInput.type = 'file';
         fileInput.multiple = true;
         fileInput.addEventListener('change', thisInstance.deBounce(function(e) {
-            const fileInput = this;
+            // FIX: use e.target instead of `this`
             const target = e.target;
+            const inputEl = target;
 
-            // Max files limit
-            const maxFiles = Math.max(1, (thisInstance.isValue(options) && thisInstance.isValue(options.maxFiles))?parseInt(options.maxFiles):8);
-            let selectedFiles = fileInput.files;
+            const maxFiles = Math.max(1,
+                (thisInstance.isValue(options) && thisInstance.isValue(options.maxFiles))
+                    ? parseInt(options.maxFiles, 10)
+                    : 8
+            );
+            let selectedFiles = inputEl.files;
             if (selectedFiles.length > maxFiles) {
                 selectedFiles = Array.from(selectedFiles).slice(0, maxFiles);
             }
@@ -2367,7 +2146,7 @@ class iwebyKit {
                 includedToken: true,
                 dataType: 'json',
                 showBusy: false,
-                
+
                 allowedTypes: '',
                 maxFileSize: 64,
                 typeErrorMessage: thisInstance.language[thisInstance.currentLangCode]['errorFileType'],
@@ -2381,14 +2160,18 @@ class iwebyKit {
             if (thisInstance.isValue(options)) {
                 Object.assign(thisInstance.uploaderOptions.selectedFiles, options);
             }
-            if (thisInstance.isValue(thisInstance.uploaderOptions.selectedFiles.allowedTypes)) {
-                thisInstance.uploaderOptions.selectedFiles.allowedTypes = thisInstance.uploaderOptions.selectedFiles.allowedTypes.split('|');
+            if (thisInstance.isValue(thisInstance.uploaderOptions.selectedFiles.allowedTypes) &&
+                thisInstance.uploaderOptions.selectedFiles.allowedTypes !== '') {
+                thisInstance.uploaderOptions.selectedFiles.allowedTypes =
+                    thisInstance.uploaderOptions.selectedFiles.allowedTypes.split('|');
             }
-            thisInstance.uploaderOptions.selectedFiles.maxErrorMessage = thisInstance.uploaderOptions.selectedFiles.maxErrorMessage.replace('{num}', thisInstance.uploaderOptions.selectedFiles.maxFileSize);
+            thisInstance.uploaderOptions.selectedFiles.maxErrorMessage =
+                thisInstance.uploaderOptions.selectedFiles.maxErrorMessage.replace(
+                    '{num}', thisInstance.uploaderOptions.selectedFiles.maxFileSize
+                );
 
-            // Create upload panel
-            if (thisInstance.isValue(thisInstance.uploaderOptions.selectedFiles.url) && thisInstance.uploaderFiles.selectedFiles.length > 0) {
-                // Create div for button
+            if (thisInstance.isValue(thisInstance.uploaderOptions.selectedFiles.url) &&
+                thisInstance.uploaderFiles.selectedFiles.length > 0) {
                 const uploaderDiv = document.createElement('div');
                 uploaderDiv.classList.add('action');
 
@@ -2405,68 +2188,62 @@ class iwebyKit {
                 uploaderDiv.appendChild(startAllButton);
                 uploaderDiv.appendChild(closeAllButton);
 
-                // Create div for list
                 const listContainer = document.createElement('div');
                 listContainer.classList.add('list');
 
-                // Append elements
                 const dialogContent = document.createElement('div');
                 dialogContent.appendChild(uploaderDiv);
                 dialogContent.appendChild(listContainer);
 
-                // Preview list
                 thisInstance.dialog(dialogContent.innerHTML, function() {
                     thisInstance.uploaderPreview(thisInstance.uploaderFiles.selectedFiles);
 
-                    // Event handlers
-                    const startAllButton = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > div > div.action > button.start-all');
-                    const closeAllButton = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > div > div.action > button.close');
-                    const listContainer = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > div > div.list');
+                    const startAllBtn = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > div > div.action > button.start-all');
+                    const closeAllBtn = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > div > div.action > button.close');
+                    const listEl = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > div > div.list');
 
-                    startAllButton.addEventListener('click', thisInstance.deBounce(function() {
-                        const items = listContainer.querySelectorAll('div.item');
-                        let loopUploadIndex = [];
+                    startAllBtn.addEventListener('click', thisInstance.deBounce(function() {
+                        const items = listEl.querySelectorAll('div.item');
+                        const loopUploadIndex = [];
                         items.forEach(function(item) {
                             loopUploadIndex.push(item.getAttribute('data-index').toString());
                         });
                         thisInstance.uploaderStart(-1, loopUploadIndex, loopUploadIndex[loopUploadIndex.length - 1]);
                     }));
 
-                    closeAllButton.addEventListener('click', thisInstance.deBounce(function() {
-                        document.querySelector('div.iweby-info-dialog.uploader > div > div.content > a.btn-close').dispatchEvent(new Event('click', {
-                            bubbles: true
-                        }));
+                    closeAllBtn.addEventListener('click', thisInstance.deBounce(function() {
+                        document.querySelector('div.iweby-info-dialog.uploader > div > div.content > a.btn-close')
+                            .dispatchEvent(new Event('click', { bubbles: true }));
                     }));
 
-                    listContainer.querySelectorAll('div.item > button.start').forEach(function(button) {
+                    listEl.querySelectorAll('div.item > button.start').forEach(function(button) {
                         button.addEventListener('click', thisInstance.deBounce(function(e1) {
-                            const target = e1.target;
-                            thisInstance.uploaderStart(target.closest('div.item').getAttribute('data-index'));
+                            const target = e1.target.closest('button');
+                            thisInstance.uploaderStart(
+                                target.closest('div.item').getAttribute('data-index')
+                            );
                         }));
                     });
 
-                    listContainer.querySelectorAll('div.item > button.remove').forEach(function(button) {
+                    listEl.querySelectorAll('div.item > button.remove').forEach(function(button) {
                         button.addEventListener('click', thisInstance.deBounce(function(e2) {
-                            const target = e2.target;
-                            thisInstance.uploaderFilesIgnore.selectedFiles.push(target.closest('div.item').getAttribute('data-index').toString());
+                            const target = e2.target.closest('button');
+                            thisInstance.uploaderFilesIgnore.selectedFiles.push(
+                                target.closest('div.item').getAttribute('data-index').toString()
+                            );
                             target.closest('div.item').remove();
-                            if (listContainer.querySelectorAll('div.item').length === 0) {
-                                document.querySelector('div.iweby-info-dialog.uploader > div > div.content > a.btn-close').dispatchEvent(new Event('click', {
-                                    bubbles: true
-                                }));
+                            if (listEl.querySelectorAll('div.item').length === 0) {
+                                document.querySelector('div.iweby-info-dialog.uploader > div > div.content > a.btn-close')
+                                    .dispatchEvent(new Event('click', { bubbles: true }));
                             }
                         }));
                     });
                 }, function() {
-                    // Callback
-                    if ((typeof callBack) === 'function') {
-                        callBack();
-                    }
+                    if (typeof callBack === 'function') callBack();
                 }, 'uploader');
             }
         }));
 
-        // Auto click
         fileInput.click();
     }
 
@@ -2479,30 +2256,34 @@ class iwebyKit {
     uploaderArea(fileInputID, options, callBack) {
         const thisInstance = this;
 
-        // Create input file
         const fileInput = document.getElementById(fileInputID);
         fileInput.removeAttribute('name');
         fileInput.multiple = true;
         fileInput.addEventListener('change', thisInstance.deBounce(function(e) {
-            const fileInput = this;
+            // FIX: use e.target instead of `this`; use consistent key
             const target = e.target;
+            const inputEl = target;
+            const key = 'inline_selectedFiles_' + thisInstance.md5.hash(fileInputID);
 
-            // Max 8 files
-            const maxFiles = Math.max(1, (thisInstance.isValue(options) && thisInstance.isValue(options.maxFiles))?parseInt(options.maxFiles):8);
-            let selectedFiles = fileInput.files;
+            const maxFiles = Math.max(1,
+                (thisInstance.isValue(options) && thisInstance.isValue(options.maxFiles))
+                    ? parseInt(options.maxFiles, 10)
+                    : 8
+            );
+            let selectedFiles = inputEl.files;
             if (selectedFiles.length > maxFiles) {
                 selectedFiles = Array.from(selectedFiles).slice(0, maxFiles);
             }
-            thisInstance.uploaderFiles['inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)] = selectedFiles;
-            thisInstance.uploaderFilesIgnore['inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)] = [-1];
-            thisInstance.uploaderOptions['inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)] = {
+            thisInstance.uploaderFiles[key] = selectedFiles;
+            thisInstance.uploaderFilesIgnore[key] = [-1];
+            thisInstance.uploaderOptions[key] = {
                 method: 'POST',
                 url: '',
                 payload: {},
                 includedToken: true,
                 dataType: 'json',
                 showBusy: false,
-                
+
                 allowedTypes: '',
                 maxFileSize: 64,
                 typeErrorMessage: thisInstance.language[thisInstance.currentLangCode]['errorFileType'],
@@ -2514,20 +2295,24 @@ class iwebyKit {
                 autoClose: false
             };
             if (thisInstance.isValue(options)) {
-                thisInstance.uploaderOptions['inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)] = Object.assign(
-                    thisInstance.uploaderOptions['inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)],
-                    options
+                thisInstance.uploaderOptions[key] = Object.assign(
+                    thisInstance.uploaderOptions[key], options
                 );
             }
-            if (thisInstance.isValue(thisInstance.uploaderOptions['inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)].allowedTypes)) {
-                thisInstance.uploaderOptions['inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)].allowedTypes = thisInstance.uploaderOptions['inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)].allowedTypes.split('|');
+            if (thisInstance.isValue(thisInstance.uploaderOptions[key].allowedTypes) &&
+                thisInstance.uploaderOptions[key].allowedTypes !== '') {
+                thisInstance.uploaderOptions[key].allowedTypes =
+                    thisInstance.uploaderOptions[key].allowedTypes.split('|');
             }
-            thisInstance.uploaderOptions['inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)].maxErrorMessage = thisInstance.uploaderOptions['inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)].maxErrorMessage.replace('{num}', thisInstance.uploaderOptions['inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)].maxFileSize);
+            thisInstance.uploaderOptions[key].maxErrorMessage =
+                thisInstance.uploaderOptions[key].maxErrorMessage.replace(
+                    '{num}', thisInstance.uploaderOptions[key].maxFileSize
+                );
 
-            if (thisInstance.isValue(thisInstance.uploaderOptions['inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)].url) && fileInput.files.length > 0) {
-                const uploaderAreDiv = target.closest('div.iweby-files-dropzone').querySelector('div.iweby-files-uploader');
+            if (thisInstance.isValue(thisInstance.uploaderOptions[key].url) && inputEl.files.length > 0) {
+                const uploaderAreDiv = target.closest('div.iweby-files-dropzone')
+                    .querySelector('div.iweby-files-uploader');
 
-                // Create div for button
                 const uploaderDiv = document.createElement('div');
                 uploaderDiv.className = 'action';
 
@@ -2545,19 +2330,16 @@ class iwebyKit {
                 const listContainer = document.createElement('div');
                 listContainer.classList.add('list');
 
-                // Append elements
                 uploaderDiv.appendChild(startAllButton);
                 uploaderDiv.appendChild(closeAllButton);
                 uploaderAreDiv.appendChild(uploaderDiv);
                 uploaderAreDiv.appendChild(listContainer);
 
-                // Preview list
-                thisInstance.uploaderPreview(thisInstance.uploaderFiles['inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)], 0, fileInputID);
+                thisInstance.uploaderPreview(thisInstance.uploaderFiles[key], 0, fileInputID);
 
-                // Event handlers
                 startAllButton.addEventListener('click', thisInstance.deBounce(function() {
                     const items = listContainer.querySelectorAll('div.item');
-                    let loopUploadIndex = [];
+                    const loopUploadIndex = [];
                     items.forEach(function(item) {
                         loopUploadIndex.push(item.getAttribute('data-index').toString());
                     });
@@ -2566,37 +2348,44 @@ class iwebyKit {
 
                 closeAllButton.addEventListener('click', thisInstance.deBounce(function() {
                     uploaderAreDiv.innerHTML = '';
-                    fileInput.value = '';
-                    // Callback
-                    if ((typeof callBack) === 'function') {
-                        callBack();
-                    }
+                    inputEl.value = '';
+                    if (typeof callBack === 'function') callBack();
                 }));
 
                 listContainer.querySelectorAll('div.item > button.start').forEach(function(button) {
                     button.addEventListener('click', thisInstance.deBounce(function(e1) {
-                        const target = e1.target;
-                        thisInstance.uploaderStart(target.closest('div.item').getAttribute('data-index'), null, null, fileInputID);
+                        const target = e1.target.closest('button');
+                        thisInstance.uploaderStart(
+                            target.closest('div.item').getAttribute('data-index'),
+                            null, null, fileInputID
+                        );
                     }));
                 });
 
                 listContainer.querySelectorAll('div.item > button.remove').forEach(function(button) {
                     button.addEventListener('click', thisInstance.deBounce(function(e2) {
-                        const target = e2.target;
-                        thisInstance.uploaderFilesIgnore['inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)].push(target.closest('div.item').getAttribute('data-index').toString());
+                        const target = e2.target.closest('button');
+                        thisInstance.uploaderFilesIgnore[key].push(
+                            target.closest('div.item').getAttribute('data-index').toString()
+                        );
                         target.closest('div.item').remove();
                         if (listContainer.querySelectorAll('div.item').length === 0) {
                             uploaderAreDiv.innerHTML = '';
-                            fileInput.value = '';
+                            inputEl.value = '';
                         }
                     }));
                 });
             }
         }));
 
-        // Append elements
         const parent = fileInput.parentElement;
-        parent.id = fileInputID + '-iweby-files-dropzone';
+        // FIX: don't overwrite an existing different id
+        const expectedId = fileInputID + '-iweby-files-dropzone';
+        if (!parent.id) {
+            parent.id = expectedId;
+        } else if (parent.id !== expectedId) {
+            parent.setAttribute('data-iweby-dropzone', fileInputID);
+        }
         parent.classList.add('iweby-files-dropzone');
 
         const uploaderDiv = document.createElement('div');
@@ -2614,10 +2403,10 @@ class iwebyKit {
         const thisInstance = this;
         const regex = /^(.*)(.jpg|.jpeg|.gif|.png|.bmp)$/;
 
-        if (key >= selectingFiles.length) return; // Exit if there are no more files
+        if (key >= selectingFiles.length) return;
 
-        let file = selectingFiles[key];
-        let extension = file.name.split('.').pop().toLowerCase();
+        const file = selectingFiles[key];
+        const extension = file.name.split('.').pop().toLowerCase();
         let checking = true;
 
         const itemDiv = document.createElement('div');
@@ -2628,15 +2417,14 @@ class iwebyKit {
         photoDiv.classList.add('photo');
         const imgElement = document.createElement('img');
 
-        if (regex.test(file.name.toLowerCase()) && (typeof(FileReader) !== 'undefined')) {
+        if (regex.test(file.name.toLowerCase()) && typeof FileReader !== 'undefined') {
             const reader = new FileReader();
             reader.onload = function(e) {
                 imgElement.src = e.target.result;
                 photoDiv.appendChild(imgElement);
             };
             reader.readAsDataURL(file);
-        } 
-        else {
+        } else {
             const fileIcons = {
                 pdf: '<i class="fa fa-file-pdf-o" aria-hidden="true" style="color:#ef4130;"></i>',
                 doc: '<i class="fa fa-file-word-o" aria-hidden="true" style="color:#5091cd;"></i>',
@@ -2667,6 +2455,7 @@ class iwebyKit {
 
         const titleDiv = document.createElement('div');
         titleDiv.classList.add('title');
+        // FIX: textContent instead of innerHTML
         titleDiv.textContent = file.name;
         infoDiv.appendChild(titleDiv);
 
@@ -2675,9 +2464,9 @@ class iwebyKit {
         sizeDiv.textContent = thisInstance.formatBytes(file.size, 0);
         infoDiv.appendChild(sizeDiv);
 
-        const hashKey = thisInstance.isValue(fileInputID) ?
-            'inline_selectedFiles_' + thisInstance.md5.hash(fileInputID) :
-            'selectedFiles';
+        const hashKey = thisInstance.isValue(fileInputID)
+            ? 'inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)
+            : 'selectedFiles';
 
         const options = thisInstance.uploaderOptions[hashKey];
         const allowedTypes = options.allowedTypes || [];
@@ -2686,18 +2475,20 @@ class iwebyKit {
         if (allowedTypes.length && allowedTypes.indexOf(extension) < 0) {
             const tipsDiv = document.createElement('div');
             tipsDiv.classList.add('tips');
-            tipsDiv.innerHTML = '<small>' + options.typeErrorMessage + '</small>';
+            const small = document.createElement('small');
+            small.textContent = options.typeErrorMessage;
+            tipsDiv.appendChild(small);
             infoDiv.appendChild(tipsDiv);
             checking = false;
-        } 
-        else if (file.size > maxFileSize) {
+        } else if (file.size > maxFileSize) {
             const tipsDiv = document.createElement('div');
             tipsDiv.classList.add('tips');
-            tipsDiv.innerHTML = '<small>' + options.maxErrorMessage + '</small>';
+            const small = document.createElement('small');
+            small.textContent = options.maxErrorMessage;
+            tipsDiv.appendChild(small);
             infoDiv.appendChild(tipsDiv);
             checking = false;
-        } 
-        else {
+        } else {
             const progressBar = document.createElement('div');
             progressBar.classList.add('progress-bar');
             progressBar.innerHTML = '<div class="percent"></div>';
@@ -2720,13 +2511,15 @@ class iwebyKit {
         removeButton.innerHTML = '<i class="fa fa-trash" aria-hidden="true"></i>';
         itemDiv.appendChild(removeButton);
 
-        const dropzone = thisInstance.isValue(fileInputID) ?
-            '#' + fileInputID + '-iweby-files-dropzone > div.iweby-files-uploader > div.list' :
-            'div.iweby-info-dialog.uploader > div > div.content > div > div.list';
+        // FIX: support data-iweby-dropzone fallback for parent id conflict
+        const dropzone = thisInstance.isValue(fileInputID)
+            ? (document.getElementById(fileInputID + '-iweby-files-dropzone')
+                ? '#' + fileInputID + '-iweby-files-dropzone > div.iweby-files-uploader > div.list'
+                : '[data-iweby-dropzone="' + fileInputID + '"] > div.iweby-files-uploader > div.list')
+            : 'div.iweby-info-dialog.uploader > div > div.content > div > div.list';
 
         document.querySelector(dropzone).appendChild(itemDiv);
 
-        // Continue to preview the next file
         thisInstance.uploaderPreview(selectingFiles, key + 1, fileInputID);
     }
 
@@ -2740,166 +2533,128 @@ class iwebyKit {
     uploaderStart(index, loopUploadIndex, lastUploadIndex, fileInputID) {
         const thisInstance = this;
 
-        let mainIndex = 'selectedFiles';
-        if (thisInstance.isValue(fileInputID)) {
-            mainIndex = 'inline_selectedFiles_' + thisInstance.md5.hash(fileInputID);
-        }
+        const mainIndex = thisInstance.isValue(fileInputID)
+            ? 'inline_selectedFiles_' + thisInstance.md5.hash(fileInputID)
+            : 'selectedFiles';
 
-        // Helper function to safely call if the function is defined
-        const safeEndFunction = () => {
-            const uploaderDialog = (thisInstance.isValue(fileInputID)) ? document.querySelector('#' + fileInputID + '-iweby-files-dropzone') : document.querySelector('div.iweby-info-dialog.uploader');
-            if (uploaderDialog) {
-                const startCount = uploaderDialog.querySelectorAll('div.list > div.item > button.start').length;
-                if (parseInt(startCount) === 0) {
-                    const oriBtnStartAll = uploaderDialog.querySelector('div.action > button.start-all');
-                    if(oriBtnStartAll) {
-                        oriBtnStartAll.remove();
-                    }
-                    
-                    if (thisInstance.uploaderOptions[mainIndex].autoClose) {
-                        uploaderDialog.querySelector('div.action > button.close').dispatchEvent(new Event('click', {
-                            bubbles: true
-                        }));
-                    }
-                }
-                uploaderDialog.classList.remove('busy');
-            }
-        };
+        const uploaderDialog = thisInstance.isValue(fileInputID)
+            ? (document.getElementById(fileInputID + '-iweby-files-dropzone') ||
+               document.querySelector('[data-iweby-dropzone="' + fileInputID + '"]'))
+            : document.querySelector('div.iweby-info-dialog.uploader');
 
-        const uploaderDialog = (thisInstance.isValue(fileInputID)) ? document.querySelector('#' + fileInputID + '-iweby-files-dropzone') : document.querySelector('div.iweby-info-dialog.uploader');
+        if (!uploaderDialog) return;
         uploaderDialog.classList.add('busy');
 
-        // Init
-        let isBatch = true;
+        const safeEndFunction = () => {
+            const startCount = uploaderDialog.querySelectorAll('div.list > div.item > button.start').length;
+            if (startCount === 0) {
+                const oriBtnStartAll = uploaderDialog.querySelector('div.action > button.start-all');
+                if (oriBtnStartAll) oriBtnStartAll.remove();
+                if (thisInstance.uploaderOptions[mainIndex].autoClose) {
+                    const closeBtn = uploaderDialog.querySelector('div.action > button.close');
+                    if (closeBtn) closeBtn.dispatchEvent(new Event('click', { bubbles: true }));
+                }
+            }
+            uploaderDialog.classList.remove('busy');
+        };
+
+        // Build the queue
+        let queue;
         if (!thisInstance.isValue(loopUploadIndex)) {
-            loopUploadIndex = [index];
-            lastUploadIndex = index;
-            isBatch = false;
-        } 
-        else {
-            index = index + 1;
+            queue = [String(index)];
+        } else {
+            queue = loopUploadIndex.map(String);
         }
 
-        // Upload one by one
-        if (parseInt(index) <= parseInt(lastUploadIndex)) {
-            if (!loopUploadIndex.includes(index.toString())) {
-                if (isBatch) {
-                    thisInstance.uploaderStart(index, loopUploadIndex, lastUploadIndex, fileInputID);
-                } 
-                else {
-                    safeEndFunction();
-                }
-            } 
-            else {
-                if (thisInstance.isValue(thisInstance.uploaderFiles[mainIndex]) && !thisInstance.uploaderFilesIgnore[mainIndex].includes(index.toString())) {
-                    thisInstance.uploaderFilesIgnore[mainIndex].push(index.toString());
+        // Drop already-processed items
+        const ignoreList = thisInstance.uploaderFilesIgnore[mainIndex] || [];
+        queue = queue.filter(i => !ignoreList.includes(i));
 
-                    const selectingFiles = thisInstance.uploaderFiles[mainIndex];
-                    const extension = selectingFiles[index].name.split('.').pop().toLowerCase();
-                    let checking = true;
-                    if (thisInstance.isValue(thisInstance.uploaderOptions[mainIndex].allowedTypes) && !thisInstance.uploaderOptions[mainIndex].allowedTypes.includes(extension.toString())) {
-                        checking = false;
-                    } 
-                    else if (selectingFiles[index].size > thisInstance.uploaderOptions[mainIndex].maxFileSize * 1024 * 1024) {
-                        checking = false;
-                    }
+        if (queue.length === 0) {
+            safeEndFunction();
+            return;
+        }
 
-                    if (checking) {
-                        let requestData = {
-                            method: 'POST',
-                            url: thisInstance.uploaderOptions[mainIndex].url,
-                            payload: {},
-                            includedToken: true,
-                            dataType: 'json',
-                            showBusy: false
-                        };
+        const processNext = () => {
+            if (queue.length === 0) {
+                safeEndFunction();
+                return;
+            }
+            const currentIndex = queue.shift();
+            if (!thisInstance.uploaderFilesIgnore[mainIndex]) {
+                thisInstance.uploaderFilesIgnore[mainIndex] = [];
+            }
+            thisInstance.uploaderFilesIgnore[mainIndex].push(currentIndex);
 
-                        const formData = new FormData();
-                        formData.append('page_action', 'file_upload');
-                        if (thisInstance.isValue(thisInstance.uploaderOptions[mainIndex].payload)) {
-                            const extraPayload = thisInstance.uploaderOptions[mainIndex].payload;
-                            for (let key in extraPayload) {
-                                if (extraPayload.hasOwnProperty(key)) {
-                                    formData.append(key, extraPayload[key]);
-                                }
-                            }
-                        }
-                        formData.append('myfile', selectingFiles[index], selectingFiles[index].name);
-                        formData.forEach(function(value, key) {
-                            requestData.payload[key] = value;
-                        });
+            const selectingFiles = thisInstance.uploaderFiles[mainIndex];
+            const file = selectingFiles && selectingFiles[currentIndex];
+            if (!file) {
+                processNext();
+                return;
+            }
 
-                        thisInstance.doRequest(requestData, function(responseData) {
-                            const itemDiv = uploaderDialog.querySelector('div.list > div.item[data-index="' + index + '"]');
-                            const oriProgressBar = itemDiv.querySelector('div.info > div.progress-bar');
-                            if(oriProgressBar) {
-                                oriProgressBar.remove();
-                            }
+            const extension = file.name.split('.').pop().toLowerCase();
+            const opts = thisInstance.uploaderOptions[mainIndex];
+            let checking = true;
+            if (thisInstance.isValue(opts.allowedTypes) &&
+                opts.allowedTypes.length > 0 &&
+                !opts.allowedTypes.includes(extension)) {
+                checking = false;
+            } else if (file.size > opts.maxFileSize * 1024 * 1024) {
+                checking = false;
+            }
+            if (!checking) {
+                processNext();
+                return;
+            }
 
-                            const message = (responseData.message || responseData);
-                            const infoDiv = itemDiv.querySelector('div.info');
-                            const tipsDiv = document.createElement('div');
-                            tipsDiv.classList.add('tips');
-                            tipsDiv.innerHTML = '<small>' + message + '</small>';
-                            infoDiv.appendChild(tipsDiv);
+            const requestData = {
+                method: 'POST',
+                url: opts.url,
+                payload: {},
+                includedToken: true,
+                dataType: 'json',
+                showBusy: false
+            };
 
-                            // Next
-                            if (isBatch) {
-                                thisInstance.uploaderStart(index, loopUploadIndex, lastUploadIndex, fileInputID);
-                            } 
-                            else {
-                                safeEndFunction();
-                            }
-                        }, null, function(percentage) {
-                            const itemDiv = uploaderDialog.querySelector('div.list > div.item[data-index="' + index + '"]');
-                            const oriBtnStart = itemDiv.querySelector('button.start');
-                            if(oriBtnStart) {
-                                oriBtnStart.remove();
-                            }
-                            const oriBtnRemove = itemDiv.querySelector('button.remove');
-                            if(oriBtnRemove) {
-                                oriBtnRemove.remove();
-                            }
-
-                            const progressBarPercent = itemDiv.querySelector('div.info > div.progress-bar > div.percent');
-                            if (progressBarPercent) {
-                                progressBarPercent.style.width = percentage + '%';
-                            }
-                        });
-                    } 
-                    else {
-                        const itemDiv = uploaderDialog.querySelector('div.list > div.item[data-index="' + index + '"]');
-                        const oriBtnStart = itemDiv.querySelector('button.start');
-                        if(oriBtnStart) {
-                            oriBtnStart.remove();
-                        }
-                        const oriBtnRemove = itemDiv.querySelector('button.remove');
-                        if(oriBtnRemove) {
-                            oriBtnRemove.remove();
-                        }
-
-                        // Next
-                        if (isBatch) {
-                            thisInstance.uploaderStart(index, loopUploadIndex, lastUploadIndex, fileInputID);
-                        } 
-                        else {
-                            safeEndFunction();
-                        }
-                    }
-                } 
-                else {
-                    if (isBatch) {
-                        thisInstance.uploaderStart(index, loopUploadIndex, lastUploadIndex, fileInputID);
-                    } 
-                    else {
-                        safeEndFunction();
+            const formData = new FormData();
+            formData.append('page_action', 'file_upload');
+            if (thisInstance.isValue(opts.payload)) {
+                for (const key in opts.payload) {
+                    if (Object.prototype.hasOwnProperty.call(opts.payload, key)) {
+                        formData.append(key, opts.payload[key]);
                     }
                 }
             }
-        } 
-        else {
-            safeEndFunction();
-        }
+            formData.append('myfile', file, file.name);
+            formData.forEach((value, key) => { requestData.payload[key] = value; });
+
+            thisInstance.doRequest(requestData, function(responseData) {
+                const itemDiv = uploaderDialog.querySelector(
+                    'div.list > div.item[data-index="' + currentIndex + '"]'
+                );
+                if (itemDiv) {
+                    const oriProgressBar = itemDiv.querySelector('div.info > div.progress-bar');
+                    if (oriProgressBar) oriProgressBar.remove();
+
+                    const message = (responseData && responseData.message) || responseData || 'Upload failed';
+                    const infoDiv = itemDiv.querySelector('div.info');
+                    const tipsDiv = document.createElement('div');
+                    tipsDiv.classList.add('tips');
+                    const small = document.createElement('small');
+                    // FIX: textContent prevents XSS
+                    small.textContent = message;
+                    tipsDiv.appendChild(small);
+                    infoDiv.appendChild(tipsDiv);
+
+                    const startBtn = itemDiv.querySelector('button.start');
+                    if (startBtn) startBtn.remove();
+                }
+                processNext();
+            });
+        };
+
+        processNext();
     }
 
     /**
