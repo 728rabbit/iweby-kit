@@ -2594,12 +2594,14 @@ class iwebyKit {
             console.warn('uploader: another upload dialog is already open.');
             return;
         }
-        document.querySelectorAll('body > input[type="file"][data-iweby-uploader="1"]').forEach(el => el.remove());
+        document.querySelectorAll('input[type="file"][data-iweby-temp-uploader="1"]').forEach(el => {
+            el.closest('div').remove();
+        });
 
         const fileInput = document.createElement('input');
         fileInput.type = 'file';
         fileInput.multiple = true;
-        fileInput.setAttribute('data-iweby-uploader', '1');
+        fileInput.setAttribute('data-iweby-temp-uploader', '1');
         fileInput.addEventListener('change', thisInstance.deBounce(function(e) {
 
             const target = e.target;
@@ -2679,12 +2681,13 @@ class iwebyKit {
 
                 thisInstance.dialog(dialogContent.innerHTML, function() {
                     thisInstance.uploaderPreview(thisInstance.uploaderFiles.selectedFiles);
-
-                    const startAllBtn = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > div > div.action > button.start-all');
-                    const closeAllBtn = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > div > div.action > button.close');
+                    
                     const listEl = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > div > div.list');
                     if (!listEl) return;
 
+                    const startAllBtn = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > div > div.action > button.start-all');
+                    const closeAllBtn = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > div > div.action > button.close');
+            
                     if (startAllBtn) {
                         startAllBtn.addEventListener('click', thisInstance.deBounce(function() {
                             const items = listEl.querySelectorAll('div.item');
@@ -2702,7 +2705,7 @@ class iwebyKit {
                             if (btnClose) btnClose.dispatchEvent(new Event('click', { bubbles: true }));
                         }));
                     }
-
+                    
                     listEl.querySelectorAll('div.item > button.start').forEach(function(button) {
                         button.addEventListener('click', thisInstance.deBounce(function(e1) {
                             const target = e1.target.closest('button');
@@ -2726,12 +2729,12 @@ class iwebyKit {
                         }));
                     });
                 }, function() {
+                    document.querySelectorAll('input[type="file"][data-iweby-temp-uploader="1"]').forEach(el => {
+                        el.closest('div').remove();
+                    });
                     if (typeof callBack === 'function') callBack();
                 }, 'uploader');
             }
-            
-            fileInput.value = '';
-            if (fileInput.parentNode) fileInput.parentNode.removeChild(fileInput);
         }));
 
         fileInput.style.display = 'none';
