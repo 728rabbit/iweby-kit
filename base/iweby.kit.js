@@ -1987,14 +1987,29 @@ class iwebyKit {
                 }
 
                 if (xhr.upload && typeof progressCallBack === 'function') {
+                    // Upload progress is reported by XMLHttpRequestUpload, not by
+                    // the main XHR `progress` event (which tracks the response).
                     xhr.upload.onprogress = function(event) {
-                    if (event.lengthComputable) {
-                        const percentComplete = Math.ceil((event.loaded / event.total) * 100);
-                        if (typeof progressCallBack === 'function') {
-                            try { progressCallBack(percentComplete); }
-                            catch (callbackError) { console.error('Upload progress callback failed:', callbackError); }
+                        // `total` is the most reliable guard across browsers. Some
+                        // implementations may not set lengthComputable consistently.
+                        if (event && Number(event.total) > 0) {
+                            const percentComplete = Math.min(100, Math.max(0,
+                                Math.round((Number(event.loaded) / Number(event.total)) * 100)
+                            ));
+                            try { progressCallBack(percentComplete, event); }
+                            catch (callbackError) {
+                                console.error('Upload progress callback failed:', callbackError);
+                            }
                         }
-                    }
+                    };
+                    xhr.upload.onload = function(event) {
+                        // All request bytes have left the browser. The server may
+                        // still be processing the upload, so final success is only
+                        // displayed after the main XHR receives its response.
+                        try { progressCallBack(100, event); }
+                        catch (callbackError) {
+                            console.error('Upload completion callback failed:', callbackError);
+                        }
                     };
                 }
 
@@ -3058,6 +3073,8 @@ class iwebyKit {
                 if (itemDiv) {
                     const oriProgressBar = itemDiv.querySelector('div.info > div.progress-bar');
                     if (oriProgressBar) oriProgressBar.remove();
+                    const oriProgressText = itemDiv.querySelector('.progress-text');
+                    if (oriProgressText) oriProgressText.remove();
 
                     const infoDiv = itemDiv.querySelector('div.info');
                     const tipsDiv = document.createElement('div');
@@ -3072,6 +3089,68 @@ class iwebyKit {
                     if (startBtn) startBtn.remove();
                 }
             };
+
+            // Update both the visual fill and a readable percentage label.
+            // Inline styles provide a visible fallback even when the page's
+            // optional uploader stylesheet does not define progress-bar colors.
+            const updateUploadProgress = (progressValue) => {
+                const itemDiv = uploaderDialog.querySelector(
+                    'div.list > div.item[data-index=\"' + currentIndex + '\"]'
+                );
+                if (!itemDiv) return;
+
+                const progressBar = itemDiv.querySelector('div.info > div.progress-bar');
+                if (!progressBar) return;
+
+                const percent = Math.min(100, Math.max(0, Number(progressValue) || 0));
+                const fill = progressBar.querySelector('.percent');
+                progressBar.setAttribute('role', 'progressbar');
+                progressBar.setAttribute('aria-label', 'File upload progress');
+                progressBar.setAttribute('aria-valuemin', '0');
+                progressBar.setAttribute('aria-valuemax', '100');
+                progressBar.setAttribute('aria-valuenow', String(percent));
+                progressBar.title = percent + '%';
+                Object.assign(progressBar.style, {
+                    display: 'block',
+                    position: 'relative',
+                    width: '100%',
+                    height: '8px',
+                    overflow: 'hidden',
+                    backgroundColor: '#e5e7eb',
+                    borderRadius: '999px'
+                });
+
+                if (fill) {
+                    Object.assign(fill.style, {
+                        display: 'block',
+                        width: percent + '%',
+                        height: '100%',
+                        minHeight: '8px',
+                        backgroundColor: '#2783d8',
+                        borderRadius: '999px',
+                        transition: 'width 120ms ease'
+                    });
+                }
+
+                let label = itemDiv.querySelector('.progress-text');
+                if (!label) {
+                    label = document.createElement('small');
+                    label.className = 'progress-text';
+                    Object.assign(label.style, {
+                        display: 'block',
+                        marginTop: '3px',
+                        fontSize: '11px',
+                        lineHeight: '1.3',
+                        color: '#666',
+                        textAlign: 'right'
+                    });
+                    progressBar.insertAdjacentElement('afterend', label);
+                }
+                label.textContent = Math.round(percent) + '%';
+            };
+
+            // Show 0% immediately so the user can see that this file has started.
+            updateUploadProgress(0);
 
             thisInstance.doRequest({
                 method: 'POST',
@@ -3091,7 +3170,10 @@ class iwebyKit {
                 const successful = String(result.status) === '200' || result.success === true;
                 showUploadResult(result.message || (successful ? 'Upload completed.' : 'Upload failed.'), successful);
                 processNext();
-            }, null, null, function(error) {
+            }, null, function(percentComplete) {
+                // Fourth doRequest() argument is the upload-progress callback.
+                updateUploadProgress(percentComplete);
+            }, function(error) {
                 // Network/HTTP/timeout failures must not strand the queue in
                 // its busy state. Mark this item and continue with the next one.
                 showUploadResult(error && error.message, false);
