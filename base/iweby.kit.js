@@ -134,55 +134,7 @@ class iwebyKit {
         this.maliciousInputFilterIgnoreScriptIframe = false;
         this.busyHideTimer = null;
     }
-
-    /**
-     * Escapes five HTML-sensitive characters for safe use in an HTML text/quoted
-     * attribute context. Prefer textContent when creating DOM nodes directly.
-     * This function does not sanitize CSS, URLs, JavaScript, or arbitrary HTML.
-     * @param {*} str - Input value to convert to a string and escape.
-     * @returns {string} HTML-escaped text.
-     */
-    escapeHTML(str) {
-        return String(str)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-    }
-
-    /**
-     * Prevents rapid duplicate invocation of an event callback.
-     *
-     * The lock lasts for `lockMs` after the callback returns. It is intended
-     * for synchronous event handlers (for example, button clicks); it is not
-     * a replacement for a request-in-flight flag around asynchronous work.
-     *
-     * @param {Function} fn - Callback to invoke once per lock window.
-     * @param {number} lockMs - Minimum lock duration in milliseconds.
-     * @returns {Function} Wrapped callback preserving `this` and arguments.
-     */
-    onceWrapper(fn, lockMs = 500) {
-        if (typeof fn !== 'function') {
-            throw new TypeError('onceWrapper expects a function.');
-        }
-
-        const safeLockMs = Number.isFinite(Number(lockMs))
-            ? Math.max(0, Number(lockMs))
-            : 500;
-        let locked = false;
-
-        return function(...args) {
-            if (locked) return false;
-            locked = true;
-            try {
-                return fn.apply(this, args);
-            } finally {
-                setTimeout(() => { locked = false; }, safeLockMs);
-            }
-        };
-    }
-
+  
     /**
      * Initializes the library once for the current document.
      *
@@ -4173,6 +4125,54 @@ class iwebyKit {
             case 'undefined': return undefined;
             default: return value;
         }
+    }
+    
+    /**
+     * Escapes five HTML-sensitive characters for safe use in an HTML text/quoted
+     * attribute context. Prefer textContent when creating DOM nodes directly.
+     * This function does not sanitize CSS, URLs, JavaScript, or arbitrary HTML.
+     * @param {*} str - Input value to convert to a string and escape.
+     * @returns {string} HTML-escaped text.
+     */
+    escapeHTML(str) {
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    /**
+     * Prevents rapid duplicate invocation of an event callback.
+     *
+     * The lock lasts for `lockMs` after the callback returns. It is intended
+     * for synchronous event handlers (for example, button clicks); it is not
+     * a replacement for a request-in-flight flag around asynchronous work.
+     *
+     * @param {Function} fn - Callback to invoke once per lock window.
+     * @param {number} lockMs - Minimum lock duration in milliseconds.
+     * @returns {Function} Wrapped callback preserving `this` and arguments.
+     */
+    onceWrapper(fn, lockMs = 500) {
+        if (typeof fn !== 'function') {
+            throw new TypeError('onceWrapper expects a function.');
+        }
+
+        const safeLockMs = Number.isFinite(Number(lockMs))
+            ? Math.max(0, Number(lockMs))
+            : 500;
+        let locked = false;
+
+        return function(...args) {
+            if (locked) return false;
+            locked = true;
+            try {
+                return fn.apply(this, args);
+            } finally {
+                setTimeout(() => { locked = false; }, safeLockMs);
+            }
+        };
     }
 
     /**
