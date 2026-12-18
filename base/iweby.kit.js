@@ -577,8 +577,7 @@ class iwebyKit {
                     const requestData = {
                         url: url,
                         payload: Object.assign({ keywords: keywords }, extraPayload),
-                        showBusy: false,
-                        multiThread: true
+                        showBusy: false
                     };
 
                     if (thisInstance.isValue(keywords)) {
@@ -1830,7 +1829,7 @@ class iwebyKit {
             includedToken: true,
             dataType: 'json',
             showBusy: true,
-            multiThread: false,
+            multiThread: true,
             bearerToken: '',
             xAuthToken: '',
             timeout: 30000,
@@ -3276,9 +3275,6 @@ class iwebyKit {
                 includedToken: true,
                 dataType: 'json',
                 showBusy: false,
-                // This uploader owns its sequential queue. Allow it to run even
-                // when an unrelated page request is active.
-                multiThread: true,
                 suppressErrorAlert: true
             }, function(responseData) {
                 const result = responseData && typeof responseData === 'object'
