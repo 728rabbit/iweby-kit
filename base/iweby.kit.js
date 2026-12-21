@@ -100,70 +100,83 @@ class iwebyKit {
 
         // Guard flags to ensure one-time initialization
         this.initBound = false;
+        this.bodyBound = false;
         this.maliciousInputFilterBound = false;
         this.maliciousInputFilterIgnoreScriptIframe = false;
     }
     
+    
     /**
-    * Initializes the library once for the current document.
+    * Initialize the kit: language, CSRF token, body/components, layout hooks,
+    * responsive handling, and global resize/scroll listeners.
+    * Safe to call multiple times (guarded by initBound).
     *
-    * The method waits for DOM readiness, wraps page content in the responsive
-    * viewer, initializes controls, then runs optional application lifecycle
-    * hooks (`iwebyLayout`, `iwebyFunc`, and their variants). Resize and scroll
-    * callbacks are debounced to avoid doing layout work on every browser event.
-    *
-    * @returns {iwebyKit} This instance, allowing `kit.init()` chaining.
+    * @returns {iwebyKit} this
     */
     init() {
         const thisInstance = this;
-        if (thisInstance.initBound) { return thisInstance; }
+        if (thisInstance.initBound) {
+            return thisInstance;
+        }
         thisInstance.initBound = true;
 
+        // Lazy-load the MD5 helper if available.
         if (!thisInstance.md5 && typeof iMD5 !== 'undefined') {
             thisInstance.md5 = new iMD5();
         }
 
+        const BREAKPOINTS = { DESKTOP: 900, TABLET: 600 };
+        const MODES = ['desktop', 'tablet', 'mobile'];
+
+        /**
+        * Apply the responsive mode class to the viewer element.
+        * @param {number} width - Viewer width in px.
+        */
         const setViewMode = (width) => {
-            const BREAKPOINTS = {
-                DESKTOP: 900,
-                TABLET: 600
-            };
-            const MODES = ['desktop', 'tablet', 'mobile'];
             const viewer = document.querySelector('div.iweby-viewer');
-            if (viewer) {
-                MODES.forEach(mode => viewer.classList.remove(mode));
-                let modeClass;
-                if (width >= BREAKPOINTS.DESKTOP) {
-                    modeClass = 'desktop';
-                } else if (width >= BREAKPOINTS.TABLET) {
-                    modeClass = 'tablet';
-                } else {
-                    modeClass = 'mobile';
-                }
-                viewer.classList.add(modeClass);
+            if (!viewer) return;
+
+            MODES.forEach(mode => viewer.classList.remove(mode));
+            let modeClass;
+            if (width >= BREAKPOINTS.DESKTOP) {
+                modeClass = 'desktop';
+            } else if (width >= BREAKPOINTS.TABLET) {
+                modeClass = 'tablet';
+            } else {
+                modeClass = 'mobile';
             }
+            viewer.classList.add(modeClass);
         };
 
+        /**
+         * Call a global function by name if it exists.
+         * NOTE: only intended for iweby* hooks; do not pass untrusted names.
+         * @param {string} func
+         * @param {...*} args
+         */
         const safeCallFunc = (func, ...args) => {
             if (typeof window[func] === 'function') {
                 window[func](...args);
             }
         };
-        
-        const initializeDOM = function() {
+
+        /**
+         * DOM-ready initialization.
+         */
+        const initializeDOM = () => {
+            // Resolve language from <html lang="...">, normalizing to zh_hant / zh_hans.
             const defaultLang = document.documentElement.lang;
-            const htmlLang = (defaultLang ? defaultLang.toLowerCase().replace('-', '_') : 'en');
+            const htmlLang = defaultLang
+                ? defaultLang.toLowerCase().replace(/-/g, '_')
+                : 'en';
             if (thisInstance.isValue(htmlLang) && thisInstance.isValue(thisInstance.language[htmlLang])) {
                 thisInstance.currentLangCode = htmlLang;
             }
 
-            if (!thisInstance.md5 && typeof iMD5 !== 'undefined') {
-                thisInstance.md5 = new iMD5();
-            }
-
+            // Compute a derived CSRF token from the meta tag, if present.
             const metaToken = document.querySelector('meta[name="csrf-token"]');
             const csrfTokenContent = metaToken ? metaToken.content : '';
-            if (thisInstance.isValue(csrfTokenContent)) {
+            if (thisInstance.isValue(csrfTokenContent) && thisInstance.md5) {
                 const hostname = (location.hostname || '/');
                 thisInstance.csrfToken = thisInstance.md5.hash(
                     thisInstance.md5.hash('iweby@' + hostname) + '@' + csrfTokenContent
@@ -174,10 +187,18 @@ class iwebyKit {
             thisInstance.initComponent();
 
             const viewerEl = document.querySelector('div.iweby-viewer');
-            thisInstance.viewerWidth = (viewerEl ? (parseInt(viewerEl.offsetWidth, 10) || 0) : 0);
+            thisInstance.viewerWidth = viewerEl ? (parseInt(viewerEl.offsetWidth, 10) || 0) : 0;
 
-            setTimeout(function() {
-                document.body.style.setProperty('--iscrollbar-width', (window.innerWidth - thisInstance.viewerWidth + 'px'));
+            // Delay layout hooks slightly so styles have settled.
+            setTimeout(() => {
+                // NOTE: if viewer is absent, this equals window.innerWidth, which
+                // may not represent the scrollbar width. Guard if needed.
+                if (thisInstance.viewerWidth > 0) {
+                    document.body.style.setProperty(
+                        '--iscrollbar-width',
+                        (window.innerWidth - thisInstance.viewerWidth) + 'px'
+                    );
+                }
 
                 setViewMode(thisInstance.viewerWidth);
                 thisInstance.responsive();
@@ -194,9 +215,12 @@ class iwebyKit {
                 safeCallFunc('iwebyExtraFunc');
             }, 100);
         };
-        
-        const initializeLoad = function() {
-            setTimeout(function() {
+
+        /**
+        * Load-time initialization (fires after all resources are loaded).
+        */
+        const initializeLoad = () => {
+            setTimeout(() => {
                 safeCallFunc('iwebyCommonLayoutEnd', thisInstance.viewerWidth);
                 safeCallFunc('iwebyLayoutEnd', thisInstance.viewerWidth);
                 safeCallFunc('iwebyChildLayoutEnd', thisInstance.viewerWidth);
@@ -206,8 +230,10 @@ class iwebyKit {
                 safeCallFunc('iwebyFuncEnd');
                 safeCallFunc('iwebyChildFuncEnd');
                 safeCallFunc('iwebyExtraFuncEnd');
-                
-                thisInstance.copyright();
+
+                if (typeof thisInstance.copyright === 'function') {
+                    thisInstance.copyright();
+                }
             }, 100);
         };
 
@@ -217,18 +243,18 @@ class iwebyKit {
             initializeDOM();
         }
 
-        if (document.readyState === 'complete') { 
-            initializeLoad(); 
-        }
-        else { 
+        if (document.readyState === 'complete') {
+            initializeLoad();
+        } else {
             window.addEventListener('load', initializeLoad, { once: true });
         }
 
-        window.addEventListener('resize', function() {
+        // Debounced resize handler.
+        window.addEventListener('resize', () => {
             clearTimeout(thisInstance.resizeTimer);
             thisInstance.resizeTimer = setTimeout(() => {
                 const viewerEl = document.querySelector('div.iweby-viewer');
-                const newWidth = viewerEl ? (parseInt(viewerEl.offsetWidth, 10) || 0) : 0;
+                const newWidth = viewerEl ? viewerEl.offsetWidth : 0;
                 if (thisInstance.viewerWidth !== newWidth) {
                     thisInstance.viewerWidth = newWidth;
                     setViewMode(thisInstance.viewerWidth);
@@ -242,7 +268,8 @@ class iwebyKit {
             }, 100);
         });
 
-        window.addEventListener('scroll', function() {
+        // Debounced scroll handler.
+        window.addEventListener('scroll', () => {
             clearTimeout(thisInstance.scrollTimer);
             thisInstance.scrollTimer = setTimeout(() => {
                 safeCallFunc('iwebyCommonScroll', window.scrollY);
@@ -254,37 +281,49 @@ class iwebyKit {
 
         return thisInstance;
     }
+    
 
     /**
-    * Creates the shared `.iweby-viewer` wrapper and installs delegated handlers.
+    * Initialize body-level behavior:
+    *   - wrap body content in div.iweby-viewer
+    *   - bind click / input / change delegated handlers
+    *   - apply persisted font-size preference
+    *   - file preview rendering
     *
-    * Delegated handlers are used so dynamically-created controls (for example,
-    * AJAX dialogs) receive the same behaviors without binding each element.
-    * This method should normally be reached through init(), not called repeatedly
-    * by application code.
-    *
-    * @returns {void}
+    * Safe to call multiple times (guarded by bodyBound).
     */
     initBody() {
         const thisInstance = this;
+        if (thisInstance.bodyBound) { return; }
+        thisInstance.bodyBound = true;
+
+        // Debounce delays (ms) used by delegated handlers.
+        const AUTocomplete_DELAY = 300;   // autocomplete request debounce
+        const SCROLL_DELAY = 100;         // scroll handler debounce
+        const RESIZE_DELAY = 100;         // resize handler debounce
+
+        // Allowed font-size tokens (also used as CSS class prefixes).
+        const FONT_SIZES = ['small', 'middle', 'large'];
+        const fontSizeClasses = FONT_SIZES.map(s => s + '-font');
 
         document.body.classList.add('iweby');
 
-        const fontSizeClasses = ['small-font', 'middle-font', 'large-font'];
         const fontButtons = document.querySelectorAll('a.font-switch');
 
+        // ---- Wrap body content in .iweby-viewer ----
         const wrapper = document.createElement('div');
         wrapper.classList.add('iweby-viewer');
         const bodyChildren = Array.from(document.body.childNodes);
         bodyChildren.forEach(function(node) {
             if (node.nodeType === Node.ELEMENT_NODE) {
+                // Skip script/style-like nodes; move everything else.
                 if (!['SCRIPT', 'NOSCRIPT', 'STYLE'].includes(node.tagName.toUpperCase())) {
                     wrapper.appendChild(node);
                 }
             } else if (node.nodeType === Node.COMMENT_NODE) {
                 wrapper.appendChild(node);
             } else if (node.nodeType === Node.TEXT_NODE) {
-
+                // Keep non-whitespace text nodes.
                 if (node.textContent.trim() !== '') {
                     wrapper.appendChild(node);
                 }
@@ -294,10 +333,14 @@ class iwebyKit {
             document.body.prepend(wrapper);
         }
 
+        // ---- Delegated click handler ----
         document.addEventListener('click', function(e) {
-            const target = e.target instanceof Element ? e.target : e.target && e.target.parentElement;
+            const target = e.target instanceof Element
+                ? e.target
+                : (e.target && e.target.parentElement);
             if (!target) return;
 
+            // Anchor with no/placeholder href: prevent default and route actions.
             if (target.closest('a')) {
                 const href = target.closest('a').getAttribute('href');
                 if (!thisInstance.isValue(href) ||
@@ -319,10 +362,16 @@ class iwebyKit {
                         const fillID = ac.querySelector('input.fill-id');
                         const fillText = ac.querySelector('input.fill-text');
                         const fillReset = ac.querySelector('a.fill-reset');
+                        if (!fillID || !fillText) return;
+
                         fillID.value = '';
                         fillText.value = '';
                         fillText.readOnly = false;
                         if (fillReset) fillReset.remove();
+
+                        // Notify listeners that values were cleared.
+                        fillID.dispatchEvent(new Event('change', { bubbles: true }));
+                        fillText.dispatchEvent(new Event('input', { bubbles: true }));
 
                         const removeCallBack = fillID.getAttribute('data-rfunc');
                         if (typeof window[removeCallBack] === 'function') {
@@ -335,7 +384,7 @@ class iwebyKit {
                         // its nested icon/span (which may be the actual event target).
                         const fontSwitch = target.closest('a.font-switch');
                         const newFontSize = fontSwitch.getAttribute('data-size');
-                        if (['small', 'middle', 'large'].includes(newFontSize)) {
+                        if (FONT_SIZES.includes(newFontSize)) {
                             thisInstance.setCookie('iweb_font_size', newFontSize);
                             document.documentElement.classList.remove(...fontSizeClasses);
                             document.documentElement.classList.add(newFontSize + '-font');
@@ -346,86 +395,91 @@ class iwebyKit {
                         }
                     }
 
-                    else if (target.closest('a.control-stretch') && target.closest('div.widget.expand')) {
-                        const expand = target.closest('div.widget.expand');
-                        expand.classList.toggle('show');
+                    else if (target.closest('a.control-stretch')) {
+                        // Toggle the expand widget that contains this link.
+                        const stretchLink = target.closest('a.control-stretch');
+                        const expand = stretchLink.closest('div.widget.expand');
+                        if (expand) {
+                            expand.classList.toggle('show');
+                        }
                     }
                 }
             }
 
+            // Password visibility toggle.
             if (target.closest('button.switch-pwd-type')) {
                 const inputWrap = target.closest('div.iweby-input');
+                if (!inputWrap) return;
                 const InputPwd = inputWrap.querySelector('input');
+                if (!InputPwd) return;
                 const ShowIconPwd = inputWrap.querySelector('i.show');
                 const HideIconPwd = inputWrap.querySelector('i.hide');
                 if (thisInstance.isMatch(InputPwd.type, 'password')) {
                     InputPwd.type = 'text';
-                    ShowIconPwd.style.display = 'block';
-                    HideIconPwd.style.display = 'none';
+                    if (ShowIconPwd) ShowIconPwd.style.display = 'block';
+                    if (HideIconPwd) HideIconPwd.style.display = 'none';
                 } else {
                     InputPwd.type = 'password';
-                    ShowIconPwd.style.display = 'none';
-                    HideIconPwd.style.display = 'block';
+                    if (ShowIconPwd) ShowIconPwd.style.display = 'none';
+                    if (HideIconPwd) HideIconPwd.style.display = 'block';
                 }
             }
 
+            // Close autocomplete dropdowns when clicking outside them.
             if (!target.closest('div.iweby-input-autocomplete')) {
-                document.querySelectorAll('div.iweby-input-autocomplete ul.fill-options').forEach(function(el) {
-                    el.remove();
-                });
+                document.querySelectorAll('div.iweby-input-autocomplete ul.fill-options')
+                    .forEach(function(el) { el.remove(); });
             }
 
+            // ---- Custom select ----
             if (!target.closest('div.iweby-select')) {
-                document.querySelectorAll('div.iweby-select').forEach(function(el) {
-                    el.classList.remove('show');
-                });
+                document.querySelectorAll('div.iweby-select')
+                    .forEach(function(el) { el.classList.remove('show'); });
             } else {
-                const virtualOptions = target.closest('div.iweby-select')
-                    .querySelector('div.virtual > div.options > ul');
+                const selectWrap = target.closest('div.iweby-select');
+                const virtualOptions = selectWrap.querySelector('div.virtual > div.options > ul');
                 if (thisInstance.isValue(virtualOptions)) {
+                    // Toggle dropdown when clicking the result anchor.
                     if (target.closest('a.result')) {
-                        target.closest('div.iweby-select').classList.toggle('show');
+                        selectWrap.classList.toggle('show');
                     }
 
+                    // Close other selects whose data-index differs.
+                    const currentIndex = virtualOptions.getAttribute('data-index');
                     document.querySelectorAll('div.iweby-select').forEach(function(otherSelector) {
                         const otherOptions = otherSelector.querySelector('div.virtual > div.options > ul');
                         if (otherOptions) {
-                            if (!thisInstance.isMatch(
-                                otherOptions.getAttribute('data-index'),
-                                virtualOptions.getAttribute('data-index')
-                            )) {
+                            if (!thisInstance.isMatch(otherOptions.getAttribute('data-index'), currentIndex)) {
                                 otherSelector.classList.remove('show');
                             }
                         }
                     });
 
+                    // Handle option selection.
                     if (target.closest('a') && target.closest('li.node')) {
-                        const selectWrap = target.closest('div.iweby-select');
                         const isMultiple = selectWrap.classList.contains('iweby-select-multiple');
                         const selectElement = selectWrap.querySelector('div.real > select');
-                        let selectedOptions = [];
+                        if (!selectElement) return;
+
+                        // Collect currently selected values from native options.
+                        const collectSelected = () => {
+                            const values = [];
+                            selectElement.querySelectorAll('option').forEach(function(option) {
+                                if (option.selected) values.push(option.value.toString());
+                            });
+                            return values;
+                        };
+
+                        let selectedOptions = collectSelected();
 
                         if (isMultiple) {
-                            selectElement.querySelectorAll('option').forEach(function(optionGroup) {
-                                if (optionGroup.children.length > 0) {
-                                    Array.from(optionGroup.children).forEach(function(option) {
-                                        if (option.selected) {
-                                            selectedOptions.push(option.value.toString());
-                                        }
-                                    });
-                                } else if (optionGroup.selected) {
-                                    selectedOptions.push(optionGroup.value.toString());
-                                }
-                            });
-
                             const anchor = target.closest('a');
-                            const selectedValue = (anchor && anchor.getAttribute('data-value') || '').toString();
+                            const selectedValue = ((anchor && anchor.getAttribute('data-value')) || '').toString();
                             if (!selectedOptions.includes(selectedValue)) {
                                 selectedOptions.push(selectedValue);
                             } else {
                                 selectedOptions = selectedOptions.filter(v => v !== selectedValue);
                             }
-
                             selectElement.querySelectorAll('option').forEach(function(option) {
                                 option.selected = selectedOptions.includes(option.value.toString());
                             });
@@ -438,40 +492,48 @@ class iwebyKit {
                         }
                     }
                 } else {
-                    document.querySelectorAll('div.iweby-select').forEach(function(el) {
-                        el.classList.remove('show');
-                    });
+                    // No virtual options: close all selects.
+                    document.querySelectorAll('div.iweby-select')
+                        .forEach(function(el) { el.classList.remove('show'); });
                 }
             }
         });
 
+        // ---- Delegated input handler ----
         document.addEventListener('input', function(e) {
-            const target = e.target instanceof Element ? e.target : e.target && e.target.parentElement;
+            const target = e.target instanceof Element
+                ? e.target
+                : (e.target && e.target.parentElement);
             if (!target) return;
 
+            // Clear field error state on input.
             if (target.closest('div.iweby-input')) {
-                target.closest('div.iweby-input').classList.remove('error');
-                const oriSmallTips = target.closest('div.iweby-input').querySelector('small.tips');
+                const inputWrap = target.closest('div.iweby-input');
+                inputWrap.classList.remove('error');
+                const oriSmallTips = inputWrap.querySelector('small.tips');
                 if (oriSmallTips) oriSmallTips.remove();
             }
 
+            // ---- Color input sync ----
             if (target.closest('div.iweby-input-color')) {
+                const colorWrap = target.closest('div.iweby-input-color');
                 if (thisInstance.isMatch(target.type, 'color')) {
-                    const inputColorCode = target.closest('div.iweby-input-color').querySelector('input[type="text"]');
-                    if (/^#[0-9A-F]{6}$/i.test(target.value)) {
-                        inputColorCode.value = target.value;
+                    const textInput = colorWrap.querySelector('input[type="text"]');
+                    if (textInput && /^#[0-9A-F]{6}$/i.test(target.value)) {
+                        textInput.value = target.value;
                     }
                 } else {
-                    const input = target.closest('div.iweby-input-color').querySelector('input[type="color"]');
+                    const colorInput = colorWrap.querySelector('input[type="color"]');
                     if (!target.value.startsWith('#')) {
                         target.value = '#' + target.value;
                     }
-                    if (/^#[0-9A-F]{6}$/i.test(target.value)) {
-                        input.value = target.value;
+                    if (colorInput && /^#[0-9A-F]{6}$/i.test(target.value)) {
+                        colorInput.value = target.value;
                     }
                 }
             }
 
+            // ---- Autocomplete ----
             else if (target.closest('div.iweby-input-autocomplete') && target.closest('input.fill-text')) {
                 const ac = target.closest('div.iweby-input-autocomplete');
                 if (!ac) return;
@@ -479,147 +541,173 @@ class iwebyKit {
                 clearTimeout(thisInstance.autocompleteTimers.get(timerKey));
                 thisInstance.autocompleteTimers.set(timerKey, setTimeout(() => {
                     if (!ac.isConnected || !target.isConnected) return;
+
                     ac.classList.remove('error');
                     const oriSmallTips = ac.querySelector('small.tips');
                     if (oriSmallTips) oriSmallTips.remove();
                     const oriFillOptions = ac.querySelector('ul.fill-options');
                     if (oriFillOptions) oriFillOptions.remove();
 
-                    let extraPayload = {};
+                    // Collect extra payload from data-param1..5 attributes.
+                    // Format: "key:value" — split on the first ':' so values may contain ':'.
+                    const extraPayload = {};
+                    const fillIdInput = ac.querySelector('input.fill-id');
+                    if (!fillIdInput) return;
                     for (let i = 1; i <= 5; i++) {
-                        const param = ac.querySelector('input.fill-id').getAttribute('data-param' + i);
+                        const param = fillIdInput.getAttribute('data-param' + i);
                         if (thisInstance.isValue(param)) {
-                            const [key, value] = param.split(':');
-                            extraPayload[key] = value;
+                            const idx = param.indexOf(':');
+                            if (idx > -1) {
+                                extraPayload[param.slice(0, idx)] = param.slice(idx + 1);
+                            }
                         }
                     }
 
                     const keywords = target.value;
-                    const url = ac.querySelector('input.fill-id').getAttribute('data-url');
+                    const url = fillIdInput.getAttribute('data-url');
+                    if (!thisInstance.isValue(keywords) || !thisInstance.isValue(url)) return;
+
                     const requestData = {
                         url: url,
                         payload: Object.assign({ keywords: keywords }, extraPayload),
                         showBusy: false
                     };
 
-                    if (thisInstance.isValue(keywords)) {
-                        thisInstance.doRequest(requestData, function(responseData) {
+                    thisInstance.doRequest(requestData, function(responseData) {
+                        if (!ac.isConnected || target.value !== keywords) return;
 
-                            if (!ac.isConnected || target.value !== keywords) return;
-                            if (thisInstance.isValue(responseData)) {
-                                responseData = Object.values(responseData);
-                                const fillOptions = document.createElement('ul');
-                                fillOptions.classList.add('fill-options');
-                                responseData.forEach(function(value) {
-                                    const li = document.createElement('li');
-                                    const a = document.createElement('a');
-                                    a.setAttribute('data-id', value.id);
-                                    a.setAttribute('data-value',
-                                        thisInstance.isValue(value.value) ? value.value : value.name);
-                                    a.textContent = value.name;
-                                    a.addEventListener('click', thisInstance.deBounce(function(e1) {
-                                        const clicked = e1.target.closest('a');
-                                        const acInner = clicked.closest('div.iweby-input-autocomplete');
-                                        const orifillReset = acInner.querySelector('a.fill-reset');
-                                        if (orifillReset) orifillReset.remove();
+                        // Normalize response to an array of items.
+                        let items = [];
+                        if (Array.isArray(responseData)) {
+                            items = responseData;
+                        } else if (responseData && typeof responseData === 'object') {
+                            items = Object.values(responseData);
+                        }
 
-                                        const fillID = acInner.querySelector('input.fill-id');
-                                        const fillText = acInner.querySelector('input.fill-text');
-                                        fillID.value = (clicked.getAttribute('data-id') || '');
-                                        fillText.value = (clicked.getAttribute('data-value') || '');
-                                        fillText.readOnly = true;
+                        const fillOptions = document.createElement('ul');
+                        fillOptions.classList.add('fill-options');
 
-                                        const fillReset = document.createElement('a');
-                                        fillReset.classList.add('fill-reset');
-                                        const fillResetIcon = document.createElement('i');
-                                        fillResetIcon.classList.add('fa', 'fa-times');
-                                        fillResetIcon.style.color = '#d73d32';
-                                        fillReset.appendChild(fillResetIcon);
-                                        acInner.appendChild(fillReset);
-
-                                        acInner.classList.remove('error');
-                                        const oriTips = acInner.querySelector('small.tips');
-                                        if (oriTips) oriTips.remove();
-                                        const oriOpts = acInner.querySelector('ul.fill-options');
-                                        if (oriOpts) oriOpts.remove();
-
-                                        const selectCallBack = fillID.getAttribute('data-sfunc');
-                                        if (typeof window[selectCallBack] === 'function') {
-                                            window[selectCallBack](fillID.value, fillID);
-                                        }
-                                    }));
-
-                                    li.appendChild(a);
-                                    fillOptions.appendChild(li);
-                                });
-                                ac.appendChild(fillOptions);
-                            } else {
-                                const fillOptions = document.createElement('ul');
-                                fillOptions.classList.add('fill-options');
+                        if (items.length > 0) {
+                            items.forEach(function(value) {
                                 const li = document.createElement('li');
-                                li.classList.add('empty');
-                                li.textContent = thisInstance.language[thisInstance.currentLangCode]['noRecordFound'];
+                                const a = document.createElement('a');
+                                a.setAttribute('data-id', value.id);
+                                a.setAttribute('data-value',
+                                    thisInstance.isValue(value.value) ? value.value : value.name);
+                                a.textContent = value.name;
+
+                                // NOTE: no debounce here; selection should feel immediate.
+                                a.addEventListener('click', function(e1) {
+                                    e1.preventDefault();
+                                    const clicked = e1.target.closest('a');
+                                    if (!clicked) return;
+                                    const acInner = clicked.closest('div.iweby-input-autocomplete');
+                                    if (!acInner) return;
+
+                                    const orifillReset = acInner.querySelector('a.fill-reset');
+                                    if (orifillReset) orifillReset.remove();
+
+                                    const fillID = acInner.querySelector('input.fill-id');
+                                    const fillText = acInner.querySelector('input.fill-text');
+                                    if (!fillID || !fillText) return;
+
+                                    fillID.value = (clicked.getAttribute('data-id') || '');
+                                    fillText.value = (clicked.getAttribute('data-value') || '');
+                                    fillText.readOnly = true;
+
+                                    // Add reset link.
+                                    const fillReset = document.createElement('a');
+                                    fillReset.classList.add('fill-reset');
+                                    const fillResetIcon = document.createElement('i');
+                                    fillResetIcon.classList.add('fa', 'fa-times');
+                                    fillResetIcon.style.color = '#d73d32';
+                                    fillReset.appendChild(fillResetIcon);
+                                    acInner.appendChild(fillReset);
+
+                                    acInner.classList.remove('error');
+                                    const oriTips = acInner.querySelector('small.tips');
+                                    if (oriTips) oriTips.remove();
+                                    const oriOpts = acInner.querySelector('ul.fill-options');
+                                    if (oriOpts) oriOpts.remove();
+
+                                    const selectCallBack = fillID.getAttribute('data-sfunc');
+                                    if (typeof window[selectCallBack] === 'function') {
+                                        window[selectCallBack](fillID.value, fillID);
+                                    }
+                                });
+
+                                li.appendChild(a);
                                 fillOptions.appendChild(li);
-                                ac.appendChild(fillOptions);
-                            }
-                        });
-                    }
-                }, 1000));
+                            });
+                        } else {
+                            const li = document.createElement('li');
+                            li.classList.add('empty');
+                            li.textContent =
+                                thisInstance.language[thisInstance.currentLangCode]['noRecordFound'];
+                            fillOptions.appendChild(li);
+                        }
+
+                        ac.appendChild(fillOptions);
+                    });
+                }, AUTocomplete_DELAY));
             }
 
+            // ---- Custom select filter ----
             else if (target.closest('div.iweby-select') && target.closest('li.filter')) {
                 const fkw = target.value;
                 const selectWrap = target.closest('div.iweby-select');
                 if (thisInstance.isValue(fkw)) {
-                    selectWrap.querySelectorAll('div.virtual > div.options ul > li.node > a').forEach(function(anchor) {
-                        const textContent = anchor.textContent || anchor.innerText;
-                        if (textContent.toLowerCase().indexOf(fkw.toLowerCase()) > -1) {
-                            anchor.parentElement.classList.remove('hide');
-                            const parentNode = anchor.closest('li.node-parent');
-                            if (parentNode) parentNode.classList.remove('hide');
-                        } else {
-                            anchor.parentElement.classList.add('hide');
-                        }
-                    });
+                    selectWrap.querySelectorAll('div.virtual > div.options ul > li.node > a')
+                        .forEach(function(anchor) {
+                            const textContent = anchor.textContent || anchor.innerText;
+                            if (textContent.toLowerCase().indexOf(fkw.toLowerCase()) > -1) {
+                                anchor.parentElement.classList.remove('hide');
+                                const parentNode = anchor.closest('li.node-parent');
+                                if (parentNode) parentNode.classList.remove('hide');
+                            } else {
+                                anchor.parentElement.classList.add('hide');
+                            }
+                        });
                 } else {
-                    selectWrap.querySelectorAll('div.virtual > div.options ul > li.node').forEach(function(nodeElement) {
-                        nodeElement.classList.remove('hide');
-                    });
+                    selectWrap.querySelectorAll('div.virtual > div.options ul > li.node')
+                        .forEach(function(nodeElement) {
+                            nodeElement.classList.remove('hide');
+                        });
                 }
             }
         });
 
+        // ---- Delegated change handler ----
         document.addEventListener('change', function(e) {
-            const target = e.target instanceof Element ? e.target : e.target && e.target.parentElement;
+            const target = e.target instanceof Element
+                ? e.target
+                : (e.target && e.target.parentElement);
             if (!target) return;
 
+            // ---- Custom select sync ----
             if (target.closest('div.iweby-select')) {
-                let selectedOptions = [];
-                let selectedOptionLabel = '';
-
                 const selectWrap = target.closest('div.iweby-select');
                 selectWrap.classList.remove('error');
                 const oriSmallTips = selectWrap.querySelector('small.tips');
                 if (oriSmallTips) oriSmallTips.remove();
 
-                Array.from(target.querySelectorAll('option')).forEach(function(option) {
-                    if (option.children.length > 0) {
-                        Array.from(option.children).forEach(function(childOption) {
-                            if (childOption.selected) selectedOptions.push(childOption.value.toString());
-                        });
-                    } else if (option.selected) {
-                        selectedOptions.push(option.value.toString());
-                    }
+                // Collect selected values from native options.
+                const selectedOptions = [];
+                target.querySelectorAll('option').forEach(function(option) {
+                    if (option.selected) selectedOptions.push(option.value.toString());
                 });
 
-                if (selectWrap.querySelectorAll('div.virtual > div.options ul > li > a').length > 0) {
-                    selectWrap.querySelectorAll('div.virtual > div.options ul > li > a').forEach(function(anchor) {
+                // Update virtual option highlighting and label.
+                const virtualAnchors = selectWrap.querySelectorAll('div.virtual > div.options ul > li > a');
+                if (virtualAnchors.length > 0) {
+                    let selectedOptionLabel = '';
+                    virtualAnchors.forEach(function(anchor) {
                         const optionValue = anchor.getAttribute('data-value');
                         if (thisInstance.isValue(optionValue)) {
                             if (selectedOptions.indexOf(optionValue) !== -1) {
                                 anchor.parentElement.classList.add('node-selected');
                                 if (thisInstance.isValue(selectedOptionLabel)) selectedOptionLabel += ', ';
-                                selectedOptionLabel += anchor.textContent;
+                                selectedOptionLabel += (anchor.textContent || '').trim();
                             } else {
                                 anchor.parentElement.classList.remove('node-selected');
                             }
@@ -632,18 +720,24 @@ class iwebyKit {
                             : thisInstance.language[thisInstance.currentLangCode]['pleaseSelect'];
                     }
 
-                    selectWrap.querySelector('div.virtual > a.result').textContent = selectedOptionLabel;
+                    const resultAnchor = selectWrap.querySelector('div.virtual > a.result');
+                    if (resultAnchor) {
+                        resultAnchor.textContent = selectedOptionLabel;
+                    }
                 }
             }
 
+            // ---- File input preview ----
             else if (target.closest('div.iweby-input-file') && !target.closest('div.iweby-files-dropzone')) {
                 const wrapper = target.closest('div.iweby-input-file');
                 renderFilePreview(wrapper);
             }
 
+            // ---- Checkbox group ----
             else if (target.closest('div.iweby-checkbox')) {
-                // Match only controls in the same form. Checkbox names can repeat
-                // on unrelated forms, and names must not be interpolated into selectors.
+                // Ignore unnamed checkboxes to avoid matching unrelated controls.
+                if (!target.name) return;
+                // Native checkbox groups are scoped to their owning form.
                 const controlScope = target.form || document;
                 const relatedObject = Array.from(controlScope.querySelectorAll('input[type="checkbox"]'))
                     .filter(checkbox => checkbox.name === target.name);
@@ -659,10 +753,10 @@ class iwebyKit {
                 }
             }
 
+            // ---- Radio group ----
             else if (target.closest('div.iweby-radio')) {
+                if (!target.name) return;
                 const selectedValue = target.value;
-                // Native radio groups are scoped to their owning form (or the
-                // document for controls without a form). Mirror that same rule.
                 const controlScope = target.form || document;
                 const relatedObject = Array.from(controlScope.querySelectorAll('input[type="radio"]'))
                     .filter(radio => radio.name === target.name);
@@ -685,10 +779,10 @@ class iwebyKit {
             }
         });
 
+        // ---- Apply persisted font size ----
         const defaultFontSize = thisInstance.getCookie('iweb_font_size');
-        // Treat persisted preferences as untrusted input just like click-handler data.
-        // Only the three CSS classes shipped with this library are valid font sizes.
-        if (['small', 'middle', 'large'].includes(defaultFontSize)) {
+        // Treat persisted value as untrusted: only known tokens are accepted.
+        if (FONT_SIZES.includes(defaultFontSize)) {
             document.documentElement.classList.remove(...fontSizeClasses);
             document.documentElement.classList.add(defaultFontSize + '-font');
             fontButtons.forEach(function(btn) {
@@ -697,6 +791,12 @@ class iwebyKit {
             });
         }
 
+        /**
+         * Render a preview list for the selected files of a file input.
+         * Declared as a function so it is hoisted and available to the change
+         * handler registered above.
+         * @param {HTMLElement} wrapper - The div.iweby-input-file container.
+         */
         function renderFilePreview(wrapper) {
             const inputEl = wrapper.querySelector('input[type="file"]');
             if (!inputEl) return;
@@ -719,6 +819,7 @@ class iwebyKit {
                     ev.stopPropagation();
                     const blobURL = URL.createObjectURL(file);
                     window.open(blobURL, '_blank', 'noopener,noreferrer');
+                    // Revoke after a delay to let the new tab load.
                     setTimeout(() => URL.revokeObjectURL(blobURL), 10000);
                 });
 
@@ -732,6 +833,7 @@ class iwebyKit {
                     if (!Number.isNaN(idx) && idx >= 0 && idx < currentFiles.length) {
                         currentFiles.splice(idx, 1);
                     }
+                    // Replace the input with a fresh one carrying the updated FileList.
                     const newInput = inputEl.cloneNode(false);
                     const dt = new DataTransfer();
                     currentFiles.forEach(f => dt.items.add(f));
@@ -750,397 +852,442 @@ class iwebyKit {
         }
     }
 
+
     /**
-    * Enhances the controls currently present in the document.
+    * Initialize components: form controls, flex lists, editors, responsive
+    * tables, iframes/videos, and forms.
     *
-    * The method wraps inputs/selects/checkboxes/radios, prepares responsive
-    * media and tables, and binds AJAX form behavior. It is also called after a
-    * dialog is mounted, so each enhancement should be idempotent.
-    *
-    * @returns {void}
+    * NOTE: inputBox/selectBox/checkBox/radioBox must be idempotent (guard with
+    * an internal 'inited' marker) because initComponent may run more than once
+    * (e.g. after an AJAX dialog is opened).
     */
     initComponent() {
         const thisInstance = this;
+        
+        // Delay (ms) before initializing iframes/videos/responsive layouts.
+        const IFRAME_INIT_DELAY = 500;
 
+        // Form-control wrappers (must be idempotent internally).
         thisInstance.inputBox();
         thisInstance.selectBox();
         thisInstance.checkBox();
         thisInstance.radioBox();
 
-        setTimeout(function() {
+        // Defer iframe/video/responsive init until layout has settled.
+        setTimeout(() => {
             thisInstance.iframe();
             thisInstance.video();
             thisInstance.responsive();
-        }, 500);
+        }, IFRAME_INIT_DELAY);
 
+        // ---- ul.iweby-flex: apply data-gap as CSS gap ----
         const uls = document.querySelectorAll('ul.iweby-flex');
-        if (uls.length > 0) {
-            uls.forEach(ul => {
-                const gap = ul.dataset.gap;
-                if (thisInstance.isNumber(gap)) {
-                    if (!ul.classList.contains('inited')) {
-                        ul.style.gap = Math.max(0, parseInt(gap, 10)) + 'px';
-                        ul.removeAttribute('data-gap');
-                        ul.classList.add('inited');
-                    }
-                }
-            });
-        }
+        uls.forEach(ul => {
+            const gap = ul.dataset.gap;
+            // Only numeric values are accepted (e.g. "10", "1.5"); "10px" is ignored.
+            if (thisInstance.isNumber(gap) && !ul.classList.contains('inited')) {
+                ul.style.gap = Math.max(0, parseFloat(gap)) + 'px';
+                ul.removeAttribute('data-gap');
+                ul.classList.add('inited');
+            }
+        });
 
+        // ---- div.iweby-editor: add clearboth before/after content ----
         const editors = document.querySelectorAll('div.iweby-editor');
-        if (editors.length > 0) {
-            editors.forEach(editor => {
-                if (!editor.classList.contains('inited')) {
-                    const clearBefore = document.createElement('div');
-                    clearBefore.className = 'clearboth';
-                    editor.insertAdjacentElement('afterbegin', clearBefore);
+        editors.forEach(editor => {
+            if (editor.classList.contains('inited')) return;
 
-                    const clearAfter = document.createElement('div');
-                    clearAfter.className = 'clearboth';
-                    editor.insertAdjacentElement('beforeend', clearAfter);
+            const clearBefore = document.createElement('div');
+            clearBefore.className = 'clearboth';
+            editor.insertAdjacentElement('afterbegin', clearBefore);
 
-                    editor.classList.add('inited');
-                }
-            });
-        }
+            const clearAfter = document.createElement('div');
+            clearAfter.className = 'clearboth';
+            editor.insertAdjacentElement('beforeend', clearAfter);
 
+            editor.classList.add('inited');
+        });
+
+        // ---- table.iweby-table: wrap cell contents in a div ----
         const rtable = document.querySelectorAll('table.iweby-table');
-        if (rtable.length > 0) {
-            rtable.forEach(function(table) {
-                table.querySelectorAll('th, td').forEach(cell => {
-                    // initComponent() can run more than once (for example after
-                    // an AJAX dialog is opened). Mark each cell to prevent nested wrappers.
-                    if (cell.querySelector(':scope > div.iweby-table-cell-content')) return;
-                    const wrapper = document.createElement('div');
-                    wrapper.className = 'iweby-table-cell-content';
-                    while (cell.firstChild) {
-                        wrapper.appendChild(cell.firstChild);
-                    }
-                    cell.appendChild(wrapper);
-                });
-            });
-        }
+        rtable.forEach(function(table) {
+            // Skip tables already processed (avoids re-scanning large tables).
+            if (table.classList.contains('inited')) return;
 
-        thisInstance.initForm();
+            table.querySelectorAll('th, td').forEach(cell => {
+                // Guard against nested wrappers if initComponent runs again.
+                if (cell.querySelector(':scope > div.iweby-table-cell-content')) return;
+                const wrapper = document.createElement('div');
+                wrapper.className = 'iweby-table-cell-content';
+                while (cell.firstChild) {
+                    wrapper.appendChild(cell.firstChild);
+                }
+                cell.appendChild(wrapper);
+            });
+
+            table.classList.add('inited');
+        });
+
+        // Initialize forms (guard in case the method is not defined).
+        if (typeof thisInstance.initForm === 'function') {
+            thisInstance.initForm();
+        }
     }
 
     /**
-    * Enhances text-like inputs and textareas with common wrappers and widgets.
-    * Password fields receive a visibility toggle; color fields receive a hex
-    * text companion; inputs with data-autocomplete become hidden-ID/text pairs.
-    * Date/time input enhancements are delegated to iDatePicker/iTimePicker.
+    * Normalize an input target (string selector / Element / NodeList / Array)
+    * into an array of elements. Shared by selectBox / checkBox / radioBox.
     *
-    * @param {NodeList|Array<Element>} inputObject - Inputs to enhance. Omit to scan the document.
-    * @param {Function} callBack - Optional callback after enhancement.
+    * @param {*} target
+    * @param {string} defaultSelector - Selector used when target is empty.
+    * @returns {Element[]}
+    */
+    normalizeTargets(target, defaultSelector) {
+        const thisInstance = this;
+
+        if (!thisInstance.isValue(target)) {
+            return Array.from(document.querySelectorAll(defaultSelector));
+        }
+        if (typeof target === 'string') {
+            return Array.from(document.querySelectorAll(target));
+        }
+        if (typeof Element !== 'undefined' && target instanceof Element) {
+            return [target];
+        }
+        if (target && typeof target.length === 'number') {
+            return Array.from(target);
+        }
+        return [];
+    }
+
+    /**
+    * Wrap form inputs/textareas in .iweby-input containers and add
+    * type-specific UI (password toggle, color sync, autocomplete).
+    *
+    * Idempotent: inputs already inside .iweby-input are skipped.
+    *
+    * @param {string|Element|NodeList|Array} [inputObject] - Target inputs.
+    *        Omit to process default input types.
+    * @param {Function} [callBack] - Called after initialization.
     */
     inputBox(inputObject, callBack) {
         const thisInstance = this;
-
-        if (!thisInstance.isValue(inputObject)) {
-            const defaultInput = [
-                'input[type="text"]',
-                'input[type="password"]',
-                'input[type="datetime-local"]',
-                'input[type="date"]',
-                'input[type="time"]',
-                'input[type="color"]',
-                'input[type="tel"]',
-                'input[type="email"]',
-                'input[type="number"]',
-                'input[type="file"]',
-                'textarea'
-            ];
-            inputObject = document.querySelectorAll(defaultInput.join(', '));
-        } else if (typeof inputObject === 'string') {
-            inputObject = document.querySelectorAll(inputObject);
-        } else if (typeof Element !== 'undefined' && inputObject instanceof Element) {
-            inputObject = [inputObject];
-        } else if (inputObject && typeof inputObject.length === 'number') {
-            inputObject = Array.from(inputObject);
-        } else {
-            inputObject = [];
-        }
+        
+        const defaultInput = [
+            'input[type="text"]',
+            'input[type="password"]',
+            'input[type="datetime-local"]',
+            'input[type="date"]',
+            'input[type="time"]',
+            'input[type="color"]',
+            'input[type="tel"]',
+            'input[type="email"]',
+            'input[type="number"]',
+            'input[type="file"]',
+            'textarea'
+        ];
+        inputObject = thisInstance.normalizeTargets(inputObject, defaultInput.join(', '));
 
         if (inputObject.length > 0) {
             inputObject.forEach(function(input) {
-                if (!input.closest('div.iweby-input')) {
-                    const inputType = input.type;
-                    const isAutocomplete = (
-                        thisInstance.isMatch(input.getAttribute('data-autocomplete'), 1) ||
-                        thisInstance.isMatch(input.getAttribute('data-autocomplete'), true)
-                    );
-                    const wrapperDiv = document.createElement('div');
-                    wrapperDiv.classList.add('iweby-input');
-                    wrapperDiv.classList.add(
-                        isAutocomplete
-                            ? 'iweby-input-autocomplete'
-                            : 'iweby-input-' + (thisInstance.isValue(input.type) ? input.type : 'text')
-                    );
-                    input.parentNode.insertBefore(wrapperDiv, input);
-                    wrapperDiv.appendChild(input);
+                // Skip inputs already wrapped.
+                if (input.closest('div.iweby-input')) return;
 
-                    if (!isAutocomplete) {
-                        if (thisInstance.isMatch(inputType, 'password')) {
-                            const BtnSwitchType = document.createElement('button');
-                            BtnSwitchType.type = 'button';
-                            BtnSwitchType.classList.add('switch-pwd-type');
+                // Skip detached inputs (no parent to insert before).
+                if (!input.parentNode) return;
 
-                            const eyeSlashIcon = document.createElement('i');
-                            eyeSlashIcon.classList.add('fa', 'fa-eye-slash', 'hide');
-                            eyeSlashIcon.style.display = 'block';
-                            const eyeIcon = document.createElement('i');
-                            eyeIcon.classList.add('fa', 'fa-eye', 'show');
-                            eyeIcon.style.display = 'none';
+                const inputType = input.type;
+                const isAutocomplete = (
+                    thisInstance.isMatch(input.getAttribute('data-autocomplete'), 1) ||
+                    thisInstance.isMatch(input.getAttribute('data-autocomplete'), true)
+                );
 
-                            BtnSwitchType.appendChild(eyeSlashIcon);
-                            BtnSwitchType.appendChild(eyeIcon);
-                            wrapperDiv.appendChild(BtnSwitchType);
-                        } else if (thisInstance.isMatch(inputType, 'color')) {
-                            input.style.position = 'relative';
-                            input.style.zIndex = 1;
+                const wrapperDiv = document.createElement('div');
+                wrapperDiv.classList.add('iweby-input');
+                wrapperDiv.classList.add(
+                    isAutocomplete
+                        ? 'iweby-input-autocomplete'
+                        : 'iweby-input-' + (thisInstance.isValue(input.type) ? input.type : 'text')
+                );
+                input.parentNode.insertBefore(wrapperDiv, input);
+                wrapperDiv.appendChild(input);
 
-                            const inputColorCode = document.createElement('input');
-                            inputColorCode.type = 'text';
-                            inputColorCode.maxLength = 7;
-                            inputColorCode.value = input.value;
-                            inputColorCode.style.position = 'absolute';
-                            inputColorCode.style.top = '0px';
-                            inputColorCode.style.left = '0px';
-                            inputColorCode.style.right = '0px';
-                            inputColorCode.style.bottom = '0px';
-                            inputColorCode.style.paddingLeft = '42px';
-                            wrapperDiv.appendChild(inputColorCode);
-                        }
-                    } else {
-                        const validationArray = thisInstance.isValue(input.getAttribute('data-validation'))
-                            ? input.getAttribute('data-validation').toString().split('|')
-                            : [];
-                        const canNew = thisInstance.isMatch(input.getAttribute('data-cannew'), 1);
+                if (!isAutocomplete) {
+                    if (thisInstance.isMatch(inputType, 'password')) {
+                        // Password visibility toggle.
+                        const BtnSwitchType = document.createElement('button');
+                        BtnSwitchType.type = 'button';
+                        BtnSwitchType.classList.add('switch-pwd-type');
 
-                        const fillText = document.createElement('input');
-                        fillText.type = 'text';
-                        if (canNew) {
+                        const eyeSlashIcon = document.createElement('i');
+                        eyeSlashIcon.classList.add('fa', 'fa-eye-slash', 'hide');
+                        eyeSlashIcon.style.display = 'block';
+                        const eyeIcon = document.createElement('i');
+                        eyeIcon.classList.add('fa', 'fa-eye', 'show');
+                        eyeIcon.style.display = 'none';
+
+                        BtnSwitchType.appendChild(eyeSlashIcon);
+                        BtnSwitchType.appendChild(eyeIcon);
+                        wrapperDiv.appendChild(BtnSwitchType);
+                    } else if (thisInstance.isMatch(inputType, 'color')) {
+                        // Overlay a text input for hex editing; the native color
+                        // input stays on top (zIndex 1) for the swatch.
+                        input.style.position = 'relative';
+                        input.style.zIndex = 1;
+
+                        const inputColorCode = document.createElement('input');
+                        inputColorCode.type = 'text';
+                        inputColorCode.maxLength = 7;
+                        inputColorCode.value = input.value;
+                        inputColorCode.style.position = 'absolute';
+                        inputColorCode.style.top = '0px';
+                        inputColorCode.style.left = '0px';
+                        inputColorCode.style.right = '0px';
+                        inputColorCode.style.bottom = '0px';
+                        inputColorCode.style.paddingLeft = '42px';
+                        wrapperDiv.appendChild(inputColorCode);
+                    }
+                } else {
+                    // ---- Autocomplete mode ----
+                    const validationArray = thisInstance.isValue(input.getAttribute('data-validation'))
+                        ? input.getAttribute('data-validation').toString().split('|')
+                        : [];
+                    const canNew = thisInstance.isMatch(input.getAttribute('data-cannew'), 1);
+
+                    const fillText = document.createElement('input');
+                    fillText.type = 'text';
+                    if (canNew) {
+                        // Derive a visible text input name from the original name.
+                        if (input.name) {
                             fillText.name = input.name.toString().replace(/(\w+)(\[\])?$/, '$1_txt$2');
-                            // Migrate the complete validation rules, rather than just taking the 'required' constraint
-                            if (validationArray.length > 0) {
-                                fillText.setAttribute('data-validation', validationArray.join('|'));
-                            }
-                            const dataRegex = input.getAttribute('data-regex');
-                            if (dataRegex) fillText.setAttribute('data-regex', dataRegex);
-                            const dataError = input.getAttribute('data-error');
-                            if (dataError) fillText.setAttribute('data-error', dataError);
                         }
-
-                        fillText.placeholder = (input.getAttribute('data-placeHolder') || '');
-                        fillText.classList.add('fill-text');
-                        fillText.style.display = 'block';
-                        fillText.style.width = '100%';
-                        fillText.autocomplete = 'off';
-                        wrapperDiv.appendChild(fillText);
-
-                        const defaultText = input.getAttribute('data-default');
-                        input.removeAttribute('data-default');
-                        if (thisInstance.isValue(defaultText)) {
-                            fillText.setAttribute('data-value', input.value);
-                            fillText.setAttribute('data-default', defaultText);
-                            fillText.setAttribute('value', defaultText);
-                            fillText.readOnly = true;
-
-                            const fillReset = document.createElement('a');
-                            fillReset.classList.add('fill-reset');
-                            const fillResetIcon = document.createElement('i');
-                            fillResetIcon.classList.add('fa', 'fa-times');
-                            fillReset.appendChild(fillResetIcon);
-                            wrapperDiv.appendChild(fillReset);
+                        // Copy validation and custom error attributes to fillText.
+                        if (validationArray.length > 0) {
+                            fillText.setAttribute('data-validation', validationArray.join('|'));
                         }
-
-                        input.type = 'hidden';
-                        input.classList.add('fill-id');
-                        if (!canNew && validationArray.includes('required')) {
-                            // Require a real selected ID; typed but unselected text is not enough.
-                            input.setAttribute('data-validation', 'required');
-                        } else {
-                            input.removeAttribute('data-validation');
-                        }
-                        input.removeAttribute('data-cannew');
-                        input.removeAttribute('data-autocomplete');
+                        const dataRegex = input.getAttribute('data-regex');
+                        if (dataRegex) fillText.setAttribute('data-regex', dataRegex);
+                        const dataError = input.getAttribute('data-error');
+                        if (dataError) fillText.setAttribute('data-error', dataError);
                     }
 
-                    input.style.display = thisInstance.isMatch(inputType, 'color') ? 'inline-block' : 'block';
-                    input.style.width = thisInstance.isMatch(inputType, 'color') ? '36px' : '100%';
-                    input.autocomplete = 'off';
+                    fillText.placeholder = (input.getAttribute('data-placeholder') || '');
+                    fillText.classList.add('fill-text');
+                    fillText.style.display = 'block';
+                    fillText.style.width = '100%';
+                    fillText.autocomplete = 'off';
+                    wrapperDiv.appendChild(fillText);
+
+                    // Optional pre-selected default value.
+                    const defaultText = input.getAttribute('data-default');
+                    input.removeAttribute('data-default');
+                    if (thisInstance.isValue(defaultText)) {
+                        // data-value stores the underlying ID; data-default stores label.
+                        fillText.setAttribute('data-value', input.value);
+                        fillText.setAttribute('data-default', defaultText);
+                        fillText.setAttribute('value', defaultText);
+                        fillText.readOnly = true;
+
+                        const fillReset = document.createElement('a');
+                        fillReset.classList.add('fill-reset');
+                        const fillResetIcon = document.createElement('i');
+                        fillResetIcon.classList.add('fa', 'fa-times');
+                        fillReset.appendChild(fillResetIcon);
+                        wrapperDiv.appendChild(fillReset);
+                    }
+
+                    input.type = 'hidden';
+                    input.classList.add('fill-id');
+                    if (!canNew && validationArray.includes('required')) {
+                        // Require a real selected ID; typed but unselected text is not enough.
+                        input.setAttribute('data-validation', 'required');
+                    } else {
+                        input.removeAttribute('data-validation');
+                    }
+                    input.removeAttribute('data-cannew');
+                    input.removeAttribute('data-autocomplete');
                 }
+
+                // Color input is a small inline swatch; others are full-width blocks.
+                input.style.display = thisInstance.isMatch(inputType, 'color') ? 'inline-block' : 'block';
+                input.style.width = thisInstance.isMatch(inputType, 'color') ? '36px' : '100%';
+                input.autocomplete = 'off';
             });
         }
 
-        if (!thisInstance.isValue(thisInstance.datePicker)) {
+        // Lazy-init date picker (guard in case iDatePicker is not loaded).
+        if (!thisInstance.isValue(thisInstance.datePicker) && typeof iDatePicker !== 'undefined') {
             thisInstance.datePicker = new iDatePicker(thisInstance.currentLangCode);
         }
-        thisInstance.datePicker.render('input[type="date"]');
+        if (thisInstance.datePicker) {
+            thisInstance.datePicker.render('input[type="date"]');
+        }
 
-        if (!thisInstance.isValue(thisInstance.timePicker)) {
+        // Lazy-init time picker.
+        if (!thisInstance.isValue(thisInstance.timePicker) && typeof iTimePicker !== 'undefined') {
             thisInstance.timePicker = new iTimePicker();
         }
-        thisInstance.timePicker.render('input[type="time"]');
+        if (thisInstance.timePicker) {
+            thisInstance.timePicker.render('input[type="time"]');
+        }
 
         if (typeof callBack === 'function') callBack();
     }
-
+    
     /**
-    * Wraps native select elements. With data-virtual, the native select is
-    * visually replaced by a keyboard-independent custom list; data-filter
-    * adds a text filter and multiple selects synchronize their selected values.
+    * Wrap <select> elements in .iweby-select containers.
+    * Virtual mode (data-virtual) builds a custom dropdown list.
     *
-    * @param {NodeList|Array<Element>} selectObject - Selects to enhance. Omit to scan the document.
-    * @param {Function} callBack - Optional callback after enhancement.
+    * Idempotent: selects already inside .iweby-select are skipped.
+    *
+    * @param {string|Element|NodeList|Array} [selectObject]
+    * @param {Function} [callBack]
     */
     selectBox(selectObject, callBack) {
         const thisInstance = this;
 
-        if (!thisInstance.isValue(selectObject)) {
-            selectObject = document.querySelectorAll('select');
-        } else if (typeof selectObject === 'string') {
-            selectObject = document.querySelectorAll(selectObject);
-        } else if (typeof Element !== 'undefined' && selectObject instanceof Element) {
-            selectObject = [selectObject];
-        } else if (selectObject && typeof selectObject.length === 'number') {
-            selectObject = Array.from(selectObject);
-        } else {
-            selectObject = [];
-        }
+        // Global counter for unique filter input ids / data-index values.
+        if (!thisInstance._selectUid) thisInstance._selectUid = 0;
+
+        selectObject = thisInstance.normalizeTargets(selectObject, 'select');
 
         if (selectObject.length > 0) {
-            selectObject.forEach(function(select, selectIndex) {
-                if (!select.closest('div.iweby-select')) {
-                    const isMultiple = (
-                        thisInstance.isMatch(select.multiple, 1) ||
-                        thisInstance.isMatch(select.multiple, true)
-                    );
-                    const isVirtual = (
-                        thisInstance.isMatch(select.getAttribute('data-virtual'), 1) ||
-                        thisInstance.isMatch(select.getAttribute('data-virtual'), true)
-                    );
-                    const isFilter = (
-                        thisInstance.isMatch(select.getAttribute('data-filter'), 1) ||
-                        thisInstance.isMatch(select.getAttribute('data-filter'), true)
-                    );
-                    const isPositionTop = (
-                        thisInstance.isMatch(select.getAttribute('data-top'), 1) ||
-                        thisInstance.isMatch(select.getAttribute('data-top'), true)
-                    );
+            selectObject.forEach(function(select) {
+                if (select.closest('div.iweby-select')) return;
+                if (!select.parentNode) return;
 
-                    if (isVirtual) {
-                        const wrapperDiv = document.createElement('div');
-                        wrapperDiv.classList.add('iweby-select');
-                        if (isMultiple) wrapperDiv.classList.add('iweby-select-multiple');
+                const isMultiple = select.multiple === true;
+                const isVirtual = (
+                    thisInstance.isMatch(select.getAttribute('data-virtual'), 1) ||
+                    thisInstance.isMatch(select.getAttribute('data-virtual'), true)
+                );
+                const isFilter = (
+                    thisInstance.isMatch(select.getAttribute('data-filter'), 1) ||
+                    thisInstance.isMatch(select.getAttribute('data-filter'), true)
+                );
+                const isPositionTop = (
+                    thisInstance.isMatch(select.getAttribute('data-top'), 1) ||
+                    thisInstance.isMatch(select.getAttribute('data-top'), true)
+                );
 
-                        const realDiv = document.createElement('div');
-                        realDiv.classList.add('real', 'hidden');
+                if (isVirtual) {
+                    const uid = ++thisInstance._selectUid;
 
-                        select.parentNode.insertBefore(realDiv, select);
-                        realDiv.appendChild(select);
+                    const wrapperDiv = document.createElement('div');
+                    wrapperDiv.classList.add('iweby-select');
+                    if (isMultiple) wrapperDiv.classList.add('iweby-select-multiple');
 
-                        realDiv.parentNode.insertBefore(wrapperDiv, realDiv);
-                        wrapperDiv.appendChild(realDiv);
+                    const realDiv = document.createElement('div');
+                    realDiv.classList.add('real', 'hidden');
 
-                        let virtualSelect = '';
-                        const virtualDiv = document.createElement('div');
-                        virtualDiv.classList.add('virtual');
+                    select.parentNode.insertBefore(realDiv, select);
+                    realDiv.appendChild(select);
 
-                        const resultLink = document.createElement('a');
-                        resultLink.classList.add('result');
-                        resultLink.textContent = virtualSelect;
-                        virtualDiv.appendChild(resultLink);
+                    realDiv.parentNode.insertBefore(wrapperDiv, realDiv);
+                    wrapperDiv.appendChild(realDiv);
 
-                        const optionsDiv = document.createElement('div');
-                        optionsDiv.classList.add('options');
-                        if (isPositionTop) optionsDiv.classList.add('top');
-                        const optionsList = document.createElement('ul');
-                        optionsList.setAttribute('data-index', 'iss' + selectIndex);
+                    const virtualDiv = document.createElement('div');
+                    virtualDiv.classList.add('virtual');
 
-                        if (isFilter) {
-                            const filterLi = document.createElement('li');
-                            filterLi.classList.add('filter');
-                            const placeHolderText = (select.getAttribute('data-placeHolder') || '');
-                            const filterInput = document.createElement('input');
-                            filterInput.id = 'fkw_' + selectIndex;
-                            filterInput.type = 'text';
-                            filterInput.placeholder = placeHolderText.trim();
-                            filterLi.appendChild(filterInput);
-                            optionsList.appendChild(filterLi);
-                        }
+                    const resultLink = document.createElement('a');
+                    resultLink.classList.add('result');
+                    virtualDiv.appendChild(resultLink);
 
-                        if (select.children.length > 0) {
-                            Array.from(select.children).forEach(function(optionGroup) {
-                                if (optionGroup.children.length > 0) {
-                                    const parentLi = document.createElement('li');
-                                    parentLi.classList.add('node', 'node-parent');
-                                    const parentLink = document.createElement('a');
-                                    parentLink.textContent = optionGroup.getAttribute('label');
-                                    parentLi.appendChild(parentLink);
+                    const optionsDiv = document.createElement('div');
+                    optionsDiv.classList.add('options');
+                    if (isPositionTop) optionsDiv.classList.add('top');
 
-                                    const childUl = document.createElement('ul');
-                                    Array.from(optionGroup.children).forEach(function(option) {
-                                        if (option.hasAttribute('value') || option.value !== '') {
-                                            const childLi = document.createElement('li');
-                                            childLi.classList.add('node');
-                                            if (option.selected) {
-                                                childLi.classList.add('node-selected');
-                                                childLi.setAttribute('data-ori', 'selected');
-                                                virtualSelect += (virtualSelect ? ', ' : '') + option.textContent;
-                                            }
-                                            const childLink = document.createElement('a');
-                                            childLink.setAttribute('data-value', option.value);
-                                            childLink.textContent = option.textContent;
-                                            childLi.appendChild(childLink);
-                                            childUl.appendChild(childLi);
-                                        }
-                                    });
-                                    parentLi.appendChild(childUl);
-                                    optionsList.appendChild(parentLi);
-                                } else {
-                                    const singleLi = document.createElement('li');
-                                    singleLi.classList.add('node');
-                                    const singleLink = document.createElement('a');
-                                    singleLink.setAttribute('data-value', optionGroup.value);
-                                    singleLink.textContent = optionGroup.textContent;
-                                    if (optionGroup.selected) {
-                                        singleLi.classList.add('node-selected');
-                                        singleLi.setAttribute('data-ori', 'selected');
-                                        virtualSelect += (virtualSelect ? ', ' : '') + optionGroup.textContent;
-                                    }
-                                    singleLi.appendChild(singleLink);
-                                    optionsList.appendChild(singleLi);
-                                }
-                            });
-                        }
+                    const optionsList = document.createElement('ul');
+                    optionsList.setAttribute('data-index', 'iss' + uid);
 
-                        if (!thisInstance.isValue(virtualSelect)) {
-                            virtualSelect = thisInstance.isValue(select.getAttribute('data-default'))
-                                ? select.getAttribute('data-default')
-                                : thisInstance.language[thisInstance.currentLangCode]['pleaseSelect'];
-                        }
-                        resultLink.textContent = virtualSelect;
-
-                        optionsDiv.appendChild(optionsList);
-                        virtualDiv.appendChild(optionsDiv);
-                        wrapperDiv.appendChild(virtualDiv);
-                    } else {
-                        const wrapperDiv = document.createElement('div');
-                        wrapperDiv.classList.add('iweby-select');
-                        const realDiv = document.createElement('div');
-                        realDiv.classList.add('real');
-
-                        select.parentNode.insertBefore(realDiv, select);
-                        realDiv.appendChild(select);
-
-                        realDiv.parentNode.insertBefore(wrapperDiv, realDiv);
-                        wrapperDiv.appendChild(realDiv);
+                    if (isFilter) {
+                        const filterLi = document.createElement('li');
+                        filterLi.classList.add('filter');
+                        const placeHolderText = (select.getAttribute('data-placeholder') || '');
+                        const filterInput = document.createElement('input');
+                        filterInput.id = 'fkw_' + uid;
+                        filterInput.type = 'text';
+                        filterInput.placeholder = placeHolderText.trim();
+                        filterLi.appendChild(filterInput);
+                        optionsList.appendChild(filterLi);
                     }
 
-                    select.removeAttribute('data-virtual');
-                    select.removeAttribute('data-filter');
+                    // Build virtual options from native options / optgroups.
+                    let virtualSelect = '';
+                    if (select.children.length > 0) {
+                        Array.from(select.children).forEach(function(optionGroup) {
+                            if (optionGroup.tagName === 'OPTGROUP') {
+                                // Optgroup: render a parent node with child nodes.
+                                const parentLi = document.createElement('li');
+                                parentLi.classList.add('node', 'node-parent');
+                                const parentLink = document.createElement('a');
+                                parentLink.textContent = optionGroup.getAttribute('label') || '';
+                                parentLi.appendChild(parentLink);
+
+                                const childUl = document.createElement('ul');
+                                Array.from(optionGroup.children).forEach(function(option) {
+                                    if (option.hasAttribute('value') || option.value !== '') {
+                                        const childLi = document.createElement('li');
+                                        childLi.classList.add('node');
+                                        if (option.selected) {
+                                            childLi.classList.add('node-selected');
+                                            childLi.setAttribute('data-ori', 'selected');
+                                            virtualSelect += (virtualSelect ? ', ' : '') + option.textContent;
+                                        }
+                                        const childLink = document.createElement('a');
+                                        childLink.setAttribute('data-value', option.value);
+                                        childLink.textContent = option.textContent;
+                                        childLi.appendChild(childLink);
+                                        childUl.appendChild(childLi);
+                                    }
+                                });
+                                parentLi.appendChild(childUl);
+                                optionsList.appendChild(parentLi);
+                            } else {
+                                // Single option.
+                                const singleLi = document.createElement('li');
+                                singleLi.classList.add('node');
+                                const singleLink = document.createElement('a');
+                                singleLink.setAttribute('data-value', optionGroup.value);
+                                singleLink.textContent = optionGroup.textContent;
+                                if (optionGroup.selected) {
+                                    singleLi.classList.add('node-selected');
+                                    singleLi.setAttribute('data-ori', 'selected');
+                                    virtualSelect += (virtualSelect ? ', ' : '') + optionGroup.textContent;
+                                }
+                                singleLi.appendChild(singleLink);
+                                optionsList.appendChild(singleLi);
+                            }
+                        });
+                    }
+
+                    if (!thisInstance.isValue(virtualSelect)) {
+                        virtualSelect = thisInstance.isValue(select.getAttribute('data-default'))
+                            ? select.getAttribute('data-default')
+                            : thisInstance.language[thisInstance.currentLangCode]['pleaseSelect'];
+                    }
+                    resultLink.textContent = virtualSelect;
+
+                    optionsDiv.appendChild(optionsList);
+                    virtualDiv.appendChild(optionsDiv);
+                    wrapperDiv.appendChild(virtualDiv);
+                } else {
+                    // Native select: just wrap in .iweby-select > .real.
+                    const wrapperDiv = document.createElement('div');
+                    wrapperDiv.classList.add('iweby-select');
+                    const realDiv = document.createElement('div');
+                    realDiv.classList.add('real');
+
+                    select.parentNode.insertBefore(realDiv, select);
+                    realDiv.appendChild(select);
+
+                    realDiv.parentNode.insertBefore(wrapperDiv, realDiv);
+                    wrapperDiv.appendChild(realDiv);
                 }
+
+                // Mark as processed so a re-run skips this select.
+                select.removeAttribute('data-virtual');
+                select.removeAttribute('data-filter');
             });
         }
 
@@ -1148,40 +1295,34 @@ class iwebyKit {
     }
 
     /**
-    * Adds a wrapper around each checkbox and synchronizes its visual checked state.
-    * The original input remains in the DOM and retains its name/value for forms.
-    * @param {NodeList|Array<Element>} checkboxObject - Checkboxes to enhance; omitted means all checkboxes.
-    * @param {Function} callBack - Optional callback after enhancement.
+    * Wrap checkbox inputs (and optional following label) in .iweby-checkbox.
+    * Idempotent: checkboxes already inside .iweby-checkbox are skipped.
+    *
+    * @param {string|Element|NodeList|Array} [checkboxObject]
+    * @param {Function} [callBack]
     */
     checkBox(checkboxObject, callBack) {
         const thisInstance = this;
 
-        if (!thisInstance.isValue(checkboxObject)) {
-            checkboxObject = document.querySelectorAll('input[type="checkbox"]');
-        } else if (typeof checkboxObject === 'string') {
-            checkboxObject = document.querySelectorAll(checkboxObject);
-        } else if (typeof Element !== 'undefined' && checkboxObject instanceof Element) {
-            checkboxObject = [checkboxObject];
-        } else if (checkboxObject && typeof checkboxObject.length === 'number') {
-            checkboxObject = Array.from(checkboxObject);
-        } else {
-            checkboxObject = [];
-        }
+        checkboxObject = thisInstance.normalizeTargets(checkboxObject, 'input[type="checkbox"]');
 
         if (checkboxObject.length > 0) {
             checkboxObject.forEach(function(checkbox) {
-                if (!checkbox.closest('div.iweby-checkbox')) {
-                    const findCheckboxLabel = checkbox.nextElementSibling;
-                    const wrapperDiv = document.createElement('div');
-                    wrapperDiv.classList.add('iweby-checkbox');
-                    if (checkbox.checked) wrapperDiv.classList.add('checked');
+                if (checkbox.closest('div.iweby-checkbox')) return;
+                if (!checkbox.parentNode) return;
 
-                    checkbox.parentNode.insertBefore(wrapperDiv, checkbox);
-                    wrapperDiv.appendChild(checkbox);
-                    if (findCheckboxLabel && thisInstance.isMatch(findCheckboxLabel.tagName, 'label')) {
-                        findCheckboxLabel.parentNode.insertBefore(wrapperDiv, findCheckboxLabel);
-                        wrapperDiv.appendChild(findCheckboxLabel);
-                    }
+                const findCheckboxLabel = checkbox.nextElementSibling;
+                const wrapperDiv = document.createElement('div');
+                wrapperDiv.classList.add('iweby-checkbox');
+                if (checkbox.checked) wrapperDiv.classList.add('checked');
+
+                checkbox.parentNode.insertBefore(wrapperDiv, checkbox);
+                wrapperDiv.appendChild(checkbox);
+
+                if (findCheckboxLabel && thisInstance.isMatch(findCheckboxLabel.tagName, 'label')) {
+                    // Move the wrapper (already in DOM) before the label, then absorb the label.
+                    findCheckboxLabel.parentNode.insertBefore(wrapperDiv, findCheckboxLabel);
+                    wrapperDiv.appendChild(findCheckboxLabel);
                 }
             });
         }
@@ -1190,10 +1331,11 @@ class iwebyKit {
     }
 
     /**
-    * Sets the checked state of checkbox controls.
-    * @param {*} checkboxObject - CheckboxObject value.
-    * @param {*} isChecked - IsChecked value.
-    * @param {*} callBack - CallBack value.
+    * Programmatically set checkbox checked state and sync wrapper class.
+    *
+    * @param {string|Element|NodeList|Array} checkboxObject
+    * @param {boolean} [isChecked=false]
+    * @param {Function} [callBack]
     */
     setCheckBox(checkboxObject, isChecked = false, callBack) {
         const thisInstance = this;
@@ -1202,10 +1344,13 @@ class iwebyKit {
             const checkboxes = (typeof Element !== 'undefined' && checkboxObject instanceof Element)
                 ? [checkboxObject]
                 : Array.from(checkboxObject || []);
-            checkboxes.forEach(checkbox => {
+
+            checkboxes.forEach(function(checkbox) {
                 checkbox.checked = Boolean(isChecked);
-                if (checkbox.parentElement) {
-                    checkbox.parentElement.classList.toggle('checked', checkbox.checked);
+                // Only sync wrapper if the checkbox is already wrapped.
+                const wrapper = checkbox.closest('div.iweby-checkbox');
+                if (wrapper) {
+                    wrapper.classList.toggle('checked', checkbox.checked);
                 }
             });
         }
@@ -1214,40 +1359,33 @@ class iwebyKit {
     }
 
     /**
-    * Adds a wrapper around each radio input and reflects its checked state.
-    * Native radio grouping remains controlled by the input's `name` attribute.
-    * @param {NodeList|Array<Element>} radioObject - Radios to enhance; omitted means all radios.
-    * @param {Function} callBack - Optional callback after enhancement.
+    * Wrap radio inputs (and optional following label) in .iweby-radio.
+    * Idempotent: radios already inside .iweby-radio are skipped.
+    *
+    * @param {string|Element|NodeList|Array} [radioObject]
+    * @param {Function} [callBack]
     */
     radioBox(radioObject, callBack) {
         const thisInstance = this;
 
-        if (!thisInstance.isValue(radioObject)) {
-            radioObject = document.querySelectorAll('input[type="radio"]');
-        } else if (typeof radioObject === 'string') {
-            radioObject = document.querySelectorAll(radioObject);
-        } else if (typeof Element !== 'undefined' && radioObject instanceof Element) {
-            radioObject = [radioObject];
-        } else if (radioObject && typeof radioObject.length === 'number') {
-            radioObject = Array.from(radioObject);
-        } else {
-            radioObject = [];
-        }
+        radioObject = thisInstance.normalizeTargets(radioObject, 'input[type="radio"]');
 
         if (radioObject.length > 0) {
             radioObject.forEach(function(radio) {
-                if (!radio.closest('div.iweby-radio')) {
-                    const findRadioLabel = radio.nextElementSibling;
-                    const wrapperDiv = document.createElement('div');
-                    wrapperDiv.classList.add('iweby-radio');
-                    if (radio.checked) wrapperDiv.classList.add('checked');
+                if (radio.closest('div.iweby-radio')) return;
+                if (!radio.parentNode) return;
 
-                    radio.parentNode.insertBefore(wrapperDiv, radio);
-                    wrapperDiv.appendChild(radio);
-                    if (findRadioLabel && thisInstance.isMatch(findRadioLabel.tagName, 'label')) {
-                        findRadioLabel.parentNode.insertBefore(wrapperDiv, findRadioLabel);
-                        wrapperDiv.appendChild(findRadioLabel);
-                    }
+                const findRadioLabel = radio.nextElementSibling;
+                const wrapperDiv = document.createElement('div');
+                wrapperDiv.classList.add('iweby-radio');
+                if (radio.checked) wrapperDiv.classList.add('checked');
+
+                radio.parentNode.insertBefore(wrapperDiv, radio);
+                wrapperDiv.appendChild(radio);
+
+                if (findRadioLabel && thisInstance.isMatch(findRadioLabel.tagName, 'label')) {
+                    findRadioLabel.parentNode.insertBefore(wrapperDiv, findRadioLabel);
+                    wrapperDiv.appendChild(findRadioLabel);
                 }
             });
         }
@@ -1256,13 +1394,17 @@ class iwebyKit {
     }
 
     /**
-    * Sets radio selection while preserving the browser's one-selected-radio rule.
-    * Passing one radio with `isChecked=true` selects it and clears same-name peers
-    * in the same form (or document if the radio is not inside a form). A collection
-    * is updated as supplied. The original native input elements remain in place.
-    * @param {Element|NodeList|Array<Element>} radioObject - Target radio input(s).
-    * @param {boolean} isChecked - Whether the target(s) should be checked.
-    * @param {Function} callBack - Optional callback after state changes.
+    * Programmatically set radio checked state and sync wrapper classes.
+    *
+    * For a single radio with isChecked=true, behaves like native selection:
+    * other radios in the same group (same form/scope + name) are unchecked.
+    * For multiple radios or isChecked=false, all listed radios are assigned,
+    * then every affected group's wrapper classes are refreshed to match the
+    * browser's final state.
+    *
+    * @param {string|Element|NodeList|Array} radioObject
+    * @param {boolean} [isChecked=false]
+    * @param {Function} [callBack]
     */
     setRadioBox(radioObject, isChecked = false, callBack) {
         const thisInstance = this;
@@ -1273,41 +1415,55 @@ class iwebyKit {
                 : Array.from(radioObject || []);
 
             if (radios.length === 1 && isChecked && radios[0].type === 'radio' && radios[0].name) {
+                // Single radio selected: mirror native group behavior.
                 const selected = radios[0];
                 const scope = selected.form || document;
                 Array.from(scope.querySelectorAll('input[type="radio"]'))
                     .filter(radio => radio.name === selected.name)
-                    .forEach(radio => {
-                        radio.checked = radio === selected;
-                        if (radio.parentElement) {
-                            radio.parentElement.classList.toggle('checked', radio.checked);
+                    .forEach(function(radio) {
+                        radio.checked = (radio === selected);
+                        const wrapper = radio.closest('div.iweby-radio');
+                        if (wrapper) {
+                            wrapper.classList.toggle('checked', radio.checked);
                         }
                     });
             } else {
-                radios.forEach(radio => { radio.checked = Boolean(isChecked); });
-                // Setting one native radio automatically unchecks its peers. Refresh
-                // every represented group after all assignments so wrapper classes
-                // reflect the browser's final state rather than the assignment order.
+                // Assign checked state to all listed radios.
+                radios.forEach(function(radio) {
+                    radio.checked = Boolean(isChecked);
+                });
+
+                // Refresh every affected group so wrapper classes match final state.
+                // Use a per-scope unique key to avoid collisions between forms.
                 const groups = new Map();
-                radios.forEach(radio => {
+                radios.forEach(function(radio) {
                     if (radio.type === 'radio' && radio.name) {
                         const scope = radio.form || document;
-                        const key = scope === document ? 'document::' + radio.name : radio.name;
-                        groups.set(key, { scope, name: radio.name });
+                        if (!scope._iwebyRadioKey) {
+                            scope._iwebyRadioKey = Math.random().toString(36).slice(2);
+                        }
+                        const key = scope._iwebyRadioKey + '::' + radio.name;
+                        groups.set(key, { scope: scope, name: radio.name });
                     }
                 });
-                groups.forEach(group => {
+                groups.forEach(function(group) {
                     Array.from(group.scope.querySelectorAll('input[type="radio"]'))
                         .filter(radio => radio.name === group.name)
-                        .forEach(radio => {
-                            if (radio.parentElement) {
-                                radio.parentElement.classList.toggle('checked', radio.checked);
+                        .forEach(function(radio) {
+                            const wrapper = radio.closest('div.iweby-radio');
+                            if (wrapper) {
+                                wrapper.classList.toggle('checked', radio.checked);
                             }
                         });
                 });
-                radios.forEach(radio => {
-                    if (radio.type !== 'radio' && radio.parentElement) {
-                        radio.parentElement.classList.toggle('checked', radio.checked);
+
+                // Non-radio inputs in the list (defensive): sync directly.
+                radios.forEach(function(radio) {
+                    if (radio.type !== 'radio') {
+                        const wrapper = radio.closest('div.iweby-radio');
+                        if (wrapper) {
+                            wrapper.classList.toggle('checked', radio.checked);
+                        }
                     }
                 });
             }
@@ -1316,46 +1472,6 @@ class iwebyKit {
         if (typeof callBack === 'function') callBack();
     }
 
-    /**
-    * Updates required-field indicators on labels.
-    */
-    setLabelDot() {
-        document.querySelectorAll('input[data-validation], select[data-validation], textarea[data-validation]')
-            .forEach(input => {
-                const validation = input.getAttribute('data-validation');
-                let id = (input.id || input.name);
-                if (id) {
-                    if (input.classList.contains('fill-text')) {
-                        id = id.replace(/_txt$/, '');
-                    }
-                    const label = Array.from(document.querySelectorAll('label[for]'))
-                        .find(candidate => candidate.htmlFor === id) || null;
-                    if (validation.includes('required')) {
-                        if (label && !label.querySelector('small.required-red-dot')) {
-                            const marker = document.createElement('small');
-                            marker.className = 'required-red-dot';
-                            marker.textContent = '*';
-                            label.append(' ', marker);
-                        }
-                    } else if (label) {
-                        const marker = label.querySelector('small.required-red-dot');
-                        if (marker) {
-                            const precedingSpace = marker.previousSibling;
-                            if (precedingSpace && precedingSpace.nodeType === Node.TEXT_NODE) {
-                                precedingSpace.textContent = precedingSpace.textContent.replace(/\s+$/, '');
-                            }
-                            marker.remove();
-                        }
-                    }
-                }
-            });
-    }
-
-    /**
-    * Initializes an embedded editor or iframe integration.
-    * @param {*} element - Element value.
-    * @param {*} callBack - CallBack value.
-    */
     iframe(element = 'div.iweby-editor', callBack) {
         const thisInstance = this;
 
@@ -1380,10 +1496,6 @@ class iwebyKit {
         }
     }
 
-    /**
-    * Initializes the custom video player controls.
-    * @param {*} callBack - CallBack value.
-    */
     video(callBack) {
         const thisInstance = this;
 
@@ -1582,9 +1694,6 @@ class iwebyKit {
         if (typeof callBack === 'function') callBack();
     }
 
-    /**
-    * Applies responsive layout behavior to page elements.
-    */
     responsive() {
         const responsiveElements = document.querySelectorAll('div.iweby-responsive');
         if (responsiveElements.length > 0) {
@@ -1604,9 +1713,6 @@ class iwebyKit {
         }
     }
 
-    /**
-    * Applies responsive behavior to data tables.
-    */
     responsiveTable() {
         const thisInstance = this;
         const rtable = document.querySelectorAll('table.iweby-table');
@@ -1669,6 +1775,62 @@ class iwebyKit {
                 }
             });
         }
+    }
+    
+    /**
+    * Add/remove a required red dot on labels associated with inputs that have
+    * data-validation="required".
+    *
+    * Idempotent: existing markers are not duplicated; markers are removed when
+    * 'required' is no longer present.
+    */
+    setLabelDot() {
+        // Build a label lookup map once (label[for] -> label) to avoid O(N*M) scans.
+        const labelMap = new Map();
+        document.querySelectorAll('label[for]').forEach(function(label) {
+            if (label.htmlFor) labelMap.set(label.htmlFor, label);
+        });
+
+        document.querySelectorAll('input[data-validation], select[data-validation], textarea[data-validation]')
+            .forEach(function(input) {
+                const validation = input.getAttribute('data-validation');
+                if (!validation) return;
+
+                let id = (input.id || input.name);
+                if (!id) return;
+
+                if (input.classList.contains('fill-text')) {
+                    // fillText.name is derived as original_txt or original_txt[].
+                    id = id.replace(/_txt(\[\])?$/, '$1');
+                }
+
+                const label = labelMap.get(id) || null;
+                if (!label) return;
+
+                // Parse validation rules exactly rather than substring matching
+                // (avoids false positives like 'not-required').
+                const rules = validation.split('|').map(v => v.trim());
+                const isRequired = rules.includes('required');
+
+                if (isRequired) {
+                    if (!label.querySelector('small.required-red-dot')) {
+                        const marker = document.createElement('small');
+                        marker.className = 'required-red-dot';
+                        marker.textContent = '*';
+                        label.append(' ', marker);
+                    }
+                } else {
+                    const marker = label.querySelector('small.required-red-dot');
+                    if (marker) {
+                        // Remove the single space we added before the marker.
+                        const precedingSpace = marker.previousSibling;
+                        if (precedingSpace && precedingSpace.nodeType === Node.TEXT_NODE) {
+                            precedingSpace.textContent = precedingSpace.textContent.replace(/\s+$/, '');
+                        }
+                        marker.remove();
+                    }
+                }
+            });
     }
 
     /**
