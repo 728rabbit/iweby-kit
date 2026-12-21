@@ -1,50 +1,10 @@
-/**
- * iWeby Kit - Browser-side UI and application utility library.
- *
- * MAINTENANCE GUIDE
- * -----------------
- * 1. `iwebyKit` owns shared page behavior, inputs, forms, AJAX requests, uploads,
- *    dialogs, validation, storage, and common utility functions.
- * 2. `iMD5` is a legacy MD5 implementation retained for compatibility. MD5 is
- *    NOT encryption and must never be used for password storage or as a modern
- *    authentication/signature primitive. The CSRF value produced by this file
- *    is only a client-side request value; the server must independently validate it.
- * 3. `iDatePicker` and `iTimePicker` are lightweight input widgets. Their
- *    boundaries validate user-supplied configuration so malformed attributes
- *    cannot create unbounded loops or invalid dates.
- * 4. `iPagination` builds page navigation from the current URL.
- * 5. `iModalDialog` renders caller-supplied HTML. Only pass trusted, reviewed
- *    markup to APIs explicitly documented as HTML-content APIs. For plain text,
- *    use textContent or the `iwebyKit.alert` / `iwebyKit.confirm` methods.
- *
- * SECURITY NOTES
- * --------------
- * - Client-side validation improves UX; the server must repeat all validation.
- * - File extension/size checks are convenience checks, not upload security.
- *   The server must validate content, MIME/signature, size, authorization, and storage.
- * - Never store session secrets in localStorage. Prefer HttpOnly, Secure cookies
- *   issued by the server for authentication sessions.
- * - Treat all API responses and DOM data attributes as untrusted unless their
- *   origin and integrity are guaranteed by the application.
- *
- * Keep public method names and existing argument order stable when maintaining
- * this file; add optional arguments at the end for backward compatibility.
- */
-/**
- * Main facade for page initialization and commonly reused browser behaviors.
- * Instantiate once per page and call init() after the library dependencies
- * (iMD5, and any date/time widget classes in this file) are available.
- */
+// iWeby Kit - Browser-side UI and application utility library.
 class iwebyKit {
-    /**
-     * Creates a new instance and initializes its internal state.
-     */
     constructor() {
-
-        // ---------------------------------------------------------------------
-        // Locale catalog. Keep all message keys aligned across the three locales.
-        // ---------------------------------------------------------------------
+        // Current active language code ('en' | 'zh_hant' | 'zh_hans')
         this.currentLangCode = 'en';
+
+        // i18n dictionary keyed by language code
         this.language = {
             en: {
                 pleaseSelect: 'Please Select',
@@ -97,69 +57,71 @@ class iwebyKit {
                 errorNumberFormat: '无效的数字格式。',
                 errorDateFormat: '无效的日期格式。',
                 errorTimeFormat: '无效的时间格式。',
-                errorGE0: '数值必须大於或等於 0。',
-                errorGT0: '数值必须大於 0。'
+                errorGE0: '数值必须大于或等于 0。',
+                errorGT0: '数值必须大于 0。'
             }
         };
 
-        // ---------------------------------------------------------------------
-        // Shared runtime state: security token compatibility, timers, requests,
-        // widgets, file queues, and delegated event registrations.
-        // ---------------------------------------------------------------------
-        this.md5;
-        this.csrfToken;
+        // External dependencies, to be lazily loaded (e.g., MD5 helper, CSRF token)
+        this.md5 = null;
+        this.csrfToken = null;
 
-        this.timer;
-        this.resizeTimer;
-        // Keep debounce timers per autocomplete field so typing in one field
-        // does not cancel the pending request from another field.
+        // Cached viewport width (used to detect responsive breakpoint changes)
+        this.viewerWidth = 0;
+
+        // Debounce timers
+        this.resizeTimer = null;
+        this.scrollTimer = null;
+
+        // Per-element autocomplete timers; WeakMap avoids leaking detached DOM nodes
         this.autocompleteTimers = new WeakMap();
-        this.scrollTimer;
+
+        // Busy/loading overlay state (support nested busy calls via counter)
+        this.busyTimer = null;
         this.isBusy = false;
         this.busyCount = 0;
 
-        this.datePicker;
-        this.timePicker;
+        // Lazy-initialized picker instances
+        this.datePicker = null;
+        this.timePicker = null;
 
+        // File uploader state:
+        //   uploaderOptions  - per-uploader configuration
+        //   uploaderFiles    - accepted files per uploader
+        //   uploaderFilesIgnore - files flagged to be ignored on next submit
         this.uploaderOptions = {};
         this.uploaderFiles = {};
         this.uploaderFilesIgnore = {};
 
-        this.viewerWidth = 0;
-
+        // Event registry: map of "event:key" -> handler(s)
+        // eventMap holds the lookup; eventListeners holds bound listeners for later removal
         this.eventMap = {};
         this.eventListeners = {};
+
+        // Guard flags to ensure one-time initialization
         this.initBound = false;
         this.maliciousInputFilterBound = false;
         this.maliciousInputFilterIgnoreScriptIframe = false;
-        this.busyHideTimer = null;
     }
-  
+    
     /**
-     * Initializes the library once for the current document.
-     *
-     * The method waits for DOM readiness, wraps page content in the responsive
-     * viewer, initializes controls, then runs optional application lifecycle
-     * hooks (`iwebyLayout`, `iwebyFunc`, and their variants). Resize and scroll
-     * callbacks are debounced to avoid doing layout work on every browser event.
-     *
-     * @returns {iwebyKit} This instance, allowing `kit.init()` chaining.
-     */
+    * Initializes the library once for the current document.
+    *
+    * The method waits for DOM readiness, wraps page content in the responsive
+    * viewer, initializes controls, then runs optional application lifecycle
+    * hooks (`iwebyLayout`, `iwebyFunc`, and their variants). Resize and scroll
+    * callbacks are debounced to avoid doing layout work on every browser event.
+    *
+    * @returns {iwebyKit} This instance, allowing `kit.init()` chaining.
+    */
     init() {
         const thisInstance = this;
-        if (thisInstance.initBound) return thisInstance;
+        if (thisInstance.initBound) { return thisInstance; }
         thisInstance.initBound = true;
-        
-        // Synchronously initialize MD5 in advance to prevent it from being undefined when doRequest is called before DOMContentLoaded
+
         if (!thisInstance.md5 && typeof iMD5 !== 'undefined') {
             thisInstance.md5 = new iMD5();
         }
-
-        const safeCallFunc = (func, ...args) => {
-            if (typeof window[func] === 'function') {
-                window[func](...args);
-            }
-        };
 
         const setViewMode = (width) => {
             const BREAKPOINTS = {
@@ -182,6 +144,12 @@ class iwebyKit {
             }
         };
 
+        const safeCallFunc = (func, ...args) => {
+            if (typeof window[func] === 'function') {
+                window[func](...args);
+            }
+        };
+        
         const initializeDOM = function() {
             const defaultLang = document.documentElement.lang;
             const htmlLang = (defaultLang ? defaultLang.toLowerCase().replace('-', '_') : 'en');
@@ -196,9 +164,6 @@ class iwebyKit {
             const metaToken = document.querySelector('meta[name="csrf-token"]');
             const csrfTokenContent = metaToken ? metaToken.content : '';
             if (thisInstance.isValue(csrfTokenContent)) {
-                // This deterministic MD5-derived value is a legacy protocol
-                // compatibility token, not cryptographic proof. The server must
-                // validate the original CSRF secret independently.
                 const hostname = (location.hostname || '/');
                 thisInstance.csrfToken = thisInstance.md5.hash(
                     thisInstance.md5.hash('iweby@' + hostname) + '@' + csrfTokenContent
@@ -209,7 +174,7 @@ class iwebyKit {
             thisInstance.initComponent();
 
             const viewerEl = document.querySelector('div.iweby-viewer');
-            thisInstance.viewerWidth = viewerEl ? (parseInt(viewerEl.offsetWidth, 10) || 0) : 0;
+            thisInstance.viewerWidth = (viewerEl ? (parseInt(viewerEl.offsetWidth, 10) || 0) : 0);
 
             setTimeout(function() {
                 document.body.style.setProperty('--iscrollbar-width', (window.innerWidth - thisInstance.viewerWidth + 'px'));
@@ -227,17 +192,9 @@ class iwebyKit {
                 safeCallFunc('iwebyFunc');
                 safeCallFunc('iwebyChildFunc');
                 safeCallFunc('iwebyExtraFunc');
-
-                thisInstance.copyright();
             }, 100);
         };
-
-        if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', initializeDOM, { once: true });
-        } else {
-            initializeDOM();
-        }
-
+        
         const initializeLoad = function() {
             setTimeout(function() {
                 safeCallFunc('iwebyCommonLayoutEnd', thisInstance.viewerWidth);
@@ -249,10 +206,23 @@ class iwebyKit {
                 safeCallFunc('iwebyFuncEnd');
                 safeCallFunc('iwebyChildFuncEnd');
                 safeCallFunc('iwebyExtraFuncEnd');
+                
+                thisInstance.copyright();
             }, 100);
         };
-        if (document.readyState === 'complete') initializeLoad();
-        else window.addEventListener('load', initializeLoad, { once: true });
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', initializeDOM, { once: true });
+        } else {
+            initializeDOM();
+        }
+
+        if (document.readyState === 'complete') { 
+            initializeLoad(); 
+        }
+        else { 
+            window.addEventListener('load', initializeLoad, { once: true });
+        }
 
         window.addEventListener('resize', function() {
             clearTimeout(thisInstance.resizeTimer);
@@ -286,15 +256,15 @@ class iwebyKit {
     }
 
     /**
-     * Creates the shared `.iweby-viewer` wrapper and installs delegated handlers.
-     *
-     * Delegated handlers are used so dynamically-created controls (for example,
-     * AJAX dialogs) receive the same behaviors without binding each element.
-     * This method should normally be reached through init(), not called repeatedly
-     * by application code.
-     *
-     * @returns {void}
-     */
+    * Creates the shared `.iweby-viewer` wrapper and installs delegated handlers.
+    *
+    * Delegated handlers are used so dynamically-created controls (for example,
+    * AJAX dialogs) receive the same behaviors without binding each element.
+    * This method should normally be reached through init(), not called repeatedly
+    * by application code.
+    *
+    * @returns {void}
+    */
     initBody() {
         const thisInstance = this;
 
@@ -781,14 +751,14 @@ class iwebyKit {
     }
 
     /**
-     * Enhances the controls currently present in the document.
-     *
-     * The method wraps inputs/selects/checkboxes/radios, prepares responsive
-     * media and tables, and binds AJAX form behavior. It is also called after a
-     * dialog is mounted, so each enhancement should be idempotent.
-     *
-     * @returns {void}
-     */
+    * Enhances the controls currently present in the document.
+    *
+    * The method wraps inputs/selects/checkboxes/radios, prepares responsive
+    * media and tables, and binds AJAX form behavior. It is also called after a
+    * dialog is mounted, so each enhancement should be idempotent.
+    *
+    * @returns {void}
+    */
     initComponent() {
         const thisInstance = this;
 
@@ -855,14 +825,14 @@ class iwebyKit {
     }
 
     /**
-     * Enhances text-like inputs and textareas with common wrappers and widgets.
-     * Password fields receive a visibility toggle; color fields receive a hex
-     * text companion; inputs with data-autocomplete become hidden-ID/text pairs.
-     * Date/time input enhancements are delegated to iDatePicker/iTimePicker.
-     *
-     * @param {NodeList|Array<Element>} inputObject - Inputs to enhance. Omit to scan the document.
-     * @param {Function} callBack - Optional callback after enhancement.
-     */
+    * Enhances text-like inputs and textareas with common wrappers and widgets.
+    * Password fields receive a visibility toggle; color fields receive a hex
+    * text companion; inputs with data-autocomplete become hidden-ID/text pairs.
+    * Date/time input enhancements are delegated to iDatePicker/iTimePicker.
+    *
+    * @param {NodeList|Array<Element>} inputObject - Inputs to enhance. Omit to scan the document.
+    * @param {Function} callBack - Optional callback after enhancement.
+    */
     inputBox(inputObject, callBack) {
         const thisInstance = this;
 
@@ -1017,13 +987,13 @@ class iwebyKit {
     }
 
     /**
-     * Wraps native select elements. With data-virtual, the native select is
-     * visually replaced by a keyboard-independent custom list; data-filter
-     * adds a text filter and multiple selects synchronize their selected values.
-     *
-     * @param {NodeList|Array<Element>} selectObject - Selects to enhance. Omit to scan the document.
-     * @param {Function} callBack - Optional callback after enhancement.
-     */
+    * Wraps native select elements. With data-virtual, the native select is
+    * visually replaced by a keyboard-independent custom list; data-filter
+    * adds a text filter and multiple selects synchronize their selected values.
+    *
+    * @param {NodeList|Array<Element>} selectObject - Selects to enhance. Omit to scan the document.
+    * @param {Function} callBack - Optional callback after enhancement.
+    */
     selectBox(selectObject, callBack) {
         const thisInstance = this;
 
@@ -1178,11 +1148,11 @@ class iwebyKit {
     }
 
     /**
-     * Adds a wrapper around each checkbox and synchronizes its visual checked state.
-     * The original input remains in the DOM and retains its name/value for forms.
-     * @param {NodeList|Array<Element>} checkboxObject - Checkboxes to enhance; omitted means all checkboxes.
-     * @param {Function} callBack - Optional callback after enhancement.
-     */
+    * Adds a wrapper around each checkbox and synchronizes its visual checked state.
+    * The original input remains in the DOM and retains its name/value for forms.
+    * @param {NodeList|Array<Element>} checkboxObject - Checkboxes to enhance; omitted means all checkboxes.
+    * @param {Function} callBack - Optional callback after enhancement.
+    */
     checkBox(checkboxObject, callBack) {
         const thisInstance = this;
 
@@ -1220,11 +1190,11 @@ class iwebyKit {
     }
 
     /**
-     * Sets the checked state of checkbox controls.
-     * @param {*} checkboxObject - CheckboxObject value.
-     * @param {*} isChecked - IsChecked value.
-     * @param {*} callBack - CallBack value.
-     */
+    * Sets the checked state of checkbox controls.
+    * @param {*} checkboxObject - CheckboxObject value.
+    * @param {*} isChecked - IsChecked value.
+    * @param {*} callBack - CallBack value.
+    */
     setCheckBox(checkboxObject, isChecked = false, callBack) {
         const thisInstance = this;
 
@@ -1244,11 +1214,11 @@ class iwebyKit {
     }
 
     /**
-     * Adds a wrapper around each radio input and reflects its checked state.
-     * Native radio grouping remains controlled by the input's `name` attribute.
-     * @param {NodeList|Array<Element>} radioObject - Radios to enhance; omitted means all radios.
-     * @param {Function} callBack - Optional callback after enhancement.
-     */
+    * Adds a wrapper around each radio input and reflects its checked state.
+    * Native radio grouping remains controlled by the input's `name` attribute.
+    * @param {NodeList|Array<Element>} radioObject - Radios to enhance; omitted means all radios.
+    * @param {Function} callBack - Optional callback after enhancement.
+    */
     radioBox(radioObject, callBack) {
         const thisInstance = this;
 
@@ -1286,14 +1256,14 @@ class iwebyKit {
     }
 
     /**
-     * Sets radio selection while preserving the browser's one-selected-radio rule.
-     * Passing one radio with `isChecked=true` selects it and clears same-name peers
-     * in the same form (or document if the radio is not inside a form). A collection
-     * is updated as supplied. The original native input elements remain in place.
-     * @param {Element|NodeList|Array<Element>} radioObject - Target radio input(s).
-     * @param {boolean} isChecked - Whether the target(s) should be checked.
-     * @param {Function} callBack - Optional callback after state changes.
-     */
+    * Sets radio selection while preserving the browser's one-selected-radio rule.
+    * Passing one radio with `isChecked=true` selects it and clears same-name peers
+    * in the same form (or document if the radio is not inside a form). A collection
+    * is updated as supplied. The original native input elements remain in place.
+    * @param {Element|NodeList|Array<Element>} radioObject - Target radio input(s).
+    * @param {boolean} isChecked - Whether the target(s) should be checked.
+    * @param {Function} callBack - Optional callback after state changes.
+    */
     setRadioBox(radioObject, isChecked = false, callBack) {
         const thisInstance = this;
 
@@ -1347,8 +1317,8 @@ class iwebyKit {
     }
 
     /**
-     * Updates required-field indicators on labels.
-     */
+    * Updates required-field indicators on labels.
+    */
     setLabelDot() {
         document.querySelectorAll('input[data-validation], select[data-validation], textarea[data-validation]')
             .forEach(input => {
@@ -1382,10 +1352,10 @@ class iwebyKit {
     }
 
     /**
-     * Initializes an embedded editor or iframe integration.
-     * @param {*} element - Element value.
-     * @param {*} callBack - CallBack value.
-     */
+    * Initializes an embedded editor or iframe integration.
+    * @param {*} element - Element value.
+    * @param {*} callBack - CallBack value.
+    */
     iframe(element = 'div.iweby-editor', callBack) {
         const thisInstance = this;
 
@@ -1411,9 +1381,9 @@ class iwebyKit {
     }
 
     /**
-     * Initializes the custom video player controls.
-     * @param {*} callBack - CallBack value.
-     */
+    * Initializes the custom video player controls.
+    * @param {*} callBack - CallBack value.
+    */
     video(callBack) {
         const thisInstance = this;
 
@@ -1613,8 +1583,8 @@ class iwebyKit {
     }
 
     /**
-     * Applies responsive layout behavior to page elements.
-     */
+    * Applies responsive layout behavior to page elements.
+    */
     responsive() {
         const responsiveElements = document.querySelectorAll('div.iweby-responsive');
         if (responsiveElements.length > 0) {
@@ -1635,8 +1605,8 @@ class iwebyKit {
     }
 
     /**
-     * Applies responsive behavior to data tables.
-     */
+    * Applies responsive behavior to data tables.
+    */
     responsiveTable() {
         const thisInstance = this;
         const rtable = document.querySelectorAll('table.iweby-table');
@@ -1702,9 +1672,9 @@ class iwebyKit {
     }
 
     /**
-     * Initializes pagination widgets matching the selector.
-     * @param {*} element - Element value.
-     */
+    * Initializes pagination widgets matching the selector.
+    * @param {*} element - Element value.
+    */
     pagination(element) {
         document.querySelectorAll(element).forEach(function(e) {
             new iPagination(e, {
@@ -1717,26 +1687,26 @@ class iwebyKit {
     }
 
     /**
-     * Convenience wrapper for doRequest() using POST as the default method.
-     * @param {Object} requestData - Request URL, payload, and request options.
-     * @param {Function} callBack - Called with parsed response data on success.
-     * @param {Function} finalCallBack - Called once after request completion.
-     * @param {Function} progressCallBack - Optional upload progress callback.
-     * @param {Function} errorCallBack - Optional error callback.
-     */
+    * Convenience wrapper for doRequest() using POST as the default method.
+    * @param {Object} requestData - Request URL, payload, and request options.
+    * @param {Function} callBack - Called with parsed response data on success.
+    * @param {Function} finalCallBack - Called once after request completion.
+    * @param {Function} progressCallBack - Optional upload progress callback.
+    * @param {Function} errorCallBack - Optional error callback.
+    */
     doPost(requestData, callBack, finalCallBack, progressCallBack, errorCallBack) {
         this.doRequest(requestData, callBack, finalCallBack, progressCallBack, errorCallBack);
     }
 
     /**
-     * Convenience wrapper for doRequest() using GET and no CSRF query token
-     * unless the caller explicitly enables it in requestData.
-     * @param {Object} requestData - Request URL, query payload, and options.
-     * @param {Function} callBack - Called with parsed response data on success.
-     * @param {Function} finalCallBack - Called once after request completion.
-     * @param {Function} progressCallBack - Optional progress callback.
-     * @param {Function} errorCallBack - Optional error callback.
-     */
+    * Convenience wrapper for doRequest() using GET and no CSRF query token
+    * unless the caller explicitly enables it in requestData.
+    * @param {Object} requestData - Request URL, query payload, and options.
+    * @param {Function} callBack - Called with parsed response data on success.
+    * @param {Function} finalCallBack - Called once after request completion.
+    * @param {Function} progressCallBack - Optional progress callback.
+    * @param {Function} errorCallBack - Optional error callback.
+    */
     doFetch(requestData, callBack, finalCallBack, progressCallBack, errorCallBack) {
         requestData = Object.assign({
             method: 'GET',
@@ -1746,26 +1716,26 @@ class iwebyKit {
     }
 
     /**
-     * Sends an asynchronous XMLHttpRequest and maintains the shared busy counter.
-     *
-     * `requestData` supports method, url, payload, includedToken, dataType,
-     * showBusy, multiThread, bearerToken, xAuthToken, timeout, suppressErrorAlert,
-     * and allowCrossOriginAuth. Authentication headers are same-origin only by
-     * default; enable cross-origin auth only for an explicitly trusted HTTPS API
-     * with a correct CORS policy. `payload` is encoded as FormData for non-GET
-     * requests and URLSearchParams for GET.
-     *
-     * Callback order on success is: finalCallBack(), then callBack(response).
-     * On failure, finalCallBack() runs before errorCallBack(error, xhr). The
-     * optional fifth callback is additive and preserves the original four-argument API.
-     *
-     * @param {Object} requestData - Request configuration.
-     * @param {Function} callBack - Successful response callback.
-     * @param {Function} finalCallBack - Always-run cleanup callback.
-     * @param {Function} progressCallBack - Upload progress callback (0-100).
-     * @param {Function} errorCallBack - Optional failure callback.
-     * @returns {boolean|undefined} False when request is rejected immediately.
-     */
+    * Sends an asynchronous XMLHttpRequest and maintains the shared busy counter.
+    *
+    * `requestData` supports method, url, payload, includedToken, dataType,
+    * showBusy, multiThread, bearerToken, xAuthToken, timeout, suppressErrorAlert,
+    * and allowCrossOriginAuth. Authentication headers are same-origin only by
+    * default; enable cross-origin auth only for an explicitly trusted HTTPS API
+    * with a correct CORS policy. `payload` is encoded as FormData for non-GET
+    * requests and URLSearchParams for GET.
+    *
+    * Callback order on success is: finalCallBack(), then callBack(response).
+    * On failure, finalCallBack() runs before errorCallBack(error, xhr). The
+    * optional fifth callback is additive and preserves the original four-argument API.
+    *
+    * @param {Object} requestData - Request configuration.
+    * @param {Function} callBack - Successful response callback.
+    * @param {Function} finalCallBack - Always-run cleanup callback.
+    * @param {Function} progressCallBack - Upload progress callback (0-100).
+    * @param {Function} errorCallBack - Optional failure callback.
+    * @returns {boolean|undefined} False when request is rejected immediately.
+    */
     doRequest(requestData, callBack, finalCallBack, progressCallBack, errorCallBack) {
         const thisInstance = this;
 
@@ -2080,16 +2050,16 @@ class iwebyKit {
     }
 
     /**
-     * Navigates only to an HTTP(S) URL. This prevents API response data from
-     * turning a normal form redirect into a `javascript:` or `data:` execution.
-     * Relative URLs are resolved against the current page. External HTTP(S)
-     * redirects remain possible for applications that intentionally use them;
-     * applications with stricter requirements should additionally enforce
-     * same-origin redirects on the server.
-     *
-     * @param {string} destination - Relative or absolute navigation URL.
-     * @returns {boolean} True when navigation was requested; false if rejected.
-     */
+    * Navigates only to an HTTP(S) URL. This prevents API response data from
+    * turning a normal form redirect into a `javascript:` or `data:` execution.
+    * Relative URLs are resolved against the current page. External HTTP(S)
+    * redirects remain possible for applications that intentionally use them;
+    * applications with stricter requirements should additionally enforce
+    * same-origin redirects on the server.
+    *
+    * @param {string} destination - Relative or absolute navigation URL.
+    * @returns {boolean} True when navigation was requested; false if rejected.
+    */
     navigateTo(destination) {
         if (typeof destination !== 'string' || !destination.trim() || destination.trim() === '#') {
             return false;
@@ -2106,15 +2076,15 @@ class iwebyKit {
     }
 
     /**
-     * Attaches validation and asynchronous submission behavior to forms.
-     *
-     * Forms marked with `data-ajax="1"` are validated in the browser and then
-     * serialized into a POST request. Server-side validation remains mandatory.
-     * Optional callback hooks are read from `data-vfunc`, `data-cfunc`, and
-     * `data-efunc`; define those functions explicitly on `window` when used.
-     *
-     * @param {Element|NodeList|Array<Element>} formObject - Form or form collection.
-     */
+    * Attaches validation and asynchronous submission behavior to forms.
+    *
+    * Forms marked with `data-ajax="1"` are validated in the browser and then
+    * serialized into a POST request. Server-side validation remains mandatory.
+    * Optional callback hooks are read from `data-vfunc`, `data-cfunc`, and
+    * `data-efunc`; define those functions explicitly on `window` when used.
+    *
+    * @param {Element|NodeList|Array<Element>} formObject - Form or form collection.
+    */
     initForm(formObject) {
         const thisInstance = this;
 
@@ -2529,16 +2499,16 @@ class iwebyKit {
     }
 
     /**
-     * Opens the multi-file upload dialog and manages selected file state.
-     *
-     * Client-side extension/size checks are only convenience feedback. The
-     * receiving server must inspect file bytes, enforce size limits, check the
-     * user's authorization, generate safe storage names, and prevent execution.
-     *
-     * @param {Object} options - Upload URL, payload, allowedTypes, maxFileSize,
-     *   maxFiles, custom messages, button markup, and autoClose options.
-     * @param {Function} callBack - Optional callback after the dialog closes.
-     */
+    * Opens the multi-file upload dialog and manages selected file state.
+    *
+    * Client-side extension/size checks are only convenience feedback. The
+    * receiving server must inspect file bytes, enforce size limits, check the
+    * user's authorization, generate safe storage names, and prevent execution.
+    *
+    * @param {Object} options - Upload URL, payload, allowedTypes, maxFileSize,
+    *   maxFiles, custom messages, button markup, and autoClose options.
+    * @param {Function} callBack - Optional callback after the dialog closes.
+    */
     uploader(options, callBack) {
         const thisInstance = this;
         
@@ -2588,7 +2558,7 @@ class iwebyKit {
                 btnClose: '<i class="fa fa-close" aria-hidden="true"></i>',
                 btnStart: '<i class="fa fa-cloud-upload" aria-hidden="true"></i>',
                 btnRemove: '<i class="fa fa-trash" aria-hidden="true"></i>',
-                autoClose: false
+                autoClose: true
             };
             if (thisInstance.isValue(options)) {
                 Object.assign(thisInstance.uploaderOptions.selectedFiles, options);
@@ -2653,7 +2623,7 @@ class iwebyKit {
 
                     if (closeAllBtn) {
                         closeAllBtn.addEventListener('click', thisInstance.deBounce(function() {
-                            const btnClose = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > a.btn-close');
+                            const btnClose = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > button.btn-close');
                             if (btnClose) btnClose.dispatchEvent(new Event('click', { bubbles: true }));
                         }));
                     }
@@ -2675,7 +2645,7 @@ class iwebyKit {
                             );
                             target.closest('div.item').remove();
                             if (listEl.querySelectorAll('div.item').length === 0) {
-                                const btnClose = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > a.btn-close');
+                                const btnClose = document.querySelector('div.iweby-info-dialog.uploader > div > div.content > button.btn-close');
                                 if (btnClose) btnClose.dispatchEvent(new Event('click', { bubbles: true }));
                             }
                         }));
@@ -2695,15 +2665,15 @@ class iwebyKit {
     }
 
     /**
-     * Attaches an inline upload queue to an existing file input element.
-     * The input's original name is removed because files are sent individually
-     * through the AJAX queue rather than through the parent form submission.
-     * Server-side validation and storage safety are still required.
-     *
-     * @param {string} fileInputID - ID of the existing file input.
-     * @param {Object} options - Upload endpoint and validation/display settings.
-     * @param {Function} callBack - Optional callback after the queue is cleared.
-     */
+    * Attaches an inline upload queue to an existing file input element.
+    * The input's original name is removed because files are sent individually
+    * through the AJAX queue rather than through the parent form submission.
+    * Server-side validation and storage safety are still required.
+    *
+    * @param {string} fileInputID - ID of the existing file input.
+    * @param {Object} options - Upload endpoint and validation/display settings.
+    * @param {Function} callBack - Optional callback after the queue is cleared.
+    */
     uploaderArea(fileInputID, options, callBack) {
         const thisInstance = this;
 
@@ -2749,7 +2719,7 @@ class iwebyKit {
                 btnClose: '<i class="fa fa-close" aria-hidden="true"></i>',
                 btnStart: '<i class="fa fa-cloud-upload" aria-hidden="true"></i>',
                 btnRemove: '<i class="fa fa-trash" aria-hidden="true"></i>',
-                autoClose: false
+                autoClose: true
             };
             if (thisInstance.isValue(options)) {
                 thisInstance.uploaderOptions[key] = Object.assign(
@@ -2784,12 +2754,12 @@ class iwebyKit {
                 startAllButton.className = 'start-all';
                 startAllButton.type = 'button';
                 startAllButton.title = 'Start All';
-                startAllButton.innerHTML = '<i class="fa fa-cloud-upload" aria-hidden="true"></i>';
+                startAllButton.innerHTML = '<i class="fa fa-cloud-upload" aria-hidden="true" style="display:block;"></i>';
 
                 const closeAllButton = document.createElement('button');
                 closeAllButton.className = 'close';
                 closeAllButton.type = 'button';
-                closeAllButton.innerHTML = '<i class="fa fa-close" aria-hidden="true"></i>';
+                closeAllButton.innerHTML = '<i class="fa fa-close" aria-hidden="true" style="display:block;"></i>';
 
                 const listContainer = document.createElement('div');
                 listContainer.classList.add('list');
@@ -2858,11 +2828,11 @@ class iwebyKit {
     }
 
     /**
-     * Renders a preview for a selected file.
-     * @param {*} selectingFiles - SelectingFiles value.
-     * @param {*} key - Key value.
-     * @param {*} fileInputID - FileInputID value.
-     */
+    * Renders a preview for a selected file.
+    * @param {*} selectingFiles - SelectingFiles value.
+    * @param {*} key - Key value.
+    * @param {*} fileInputID - FileInputID value.
+    */
     uploaderPreview(selectingFiles, key = 0, fileInputID) {
         const thisInstance = this;
         // Match a real image extension at the end of the filename.
@@ -2975,14 +2945,14 @@ class iwebyKit {
             const startButton = document.createElement('button');
             startButton.type = 'button';
             startButton.classList.add('start');
-            startButton.innerHTML = '<i class="fa fa-cloud-upload" aria-hidden="true"></i>';
+            startButton.innerHTML = '<i class="fa fa-cloud-upload" aria-hidden="true" style="display:block;"></i>';
             itemDiv.appendChild(startButton);
         }
 
         const removeButton = document.createElement('button');
         removeButton.type = 'button';
         removeButton.classList.add('remove');
-        removeButton.innerHTML = '<i class="fa fa-trash" aria-hidden="true"></i>';
+        removeButton.innerHTML = '<i class="fa fa-trash" aria-hidden="true" style="display:block;"></i>';
         itemDiv.appendChild(removeButton);
 
         let dropzoneElement = null;
@@ -3007,12 +2977,12 @@ class iwebyKit {
     }
 
     /**
-     * Uploads a queued file and updates its progress state.
-     * @param {*} index - Index value.
-     * @param {*} loopUploadIndex - LoopUploadIndex value.
-     * @param {*} lastUploadIndex - LastUploadIndex value.
-     * @param {*} fileInputID - FileInputID value.
-     */
+    * Uploads a queued file and updates its progress state.
+    * @param {*} index - Index value.
+    * @param {*} loopUploadIndex - LoopUploadIndex value.
+    * @param {*} lastUploadIndex - LastUploadIndex value.
+    * @param {*} fileInputID - FileInputID value.
+    */
     uploaderStart(index, loopUploadIndex, lastUploadIndex, fileInputID) {
         const thisInstance = this;
 
@@ -3251,11 +3221,11 @@ class iwebyKit {
     }
 
     /**
-     * Displays a dismissible information dialog.
-     * @param {*} message - Message value.
-     * @param {*} callBack - CallBack value.
-     * @param {*} customizeClassName - CustomizeClassName value.
-     */
+    * Displays a dismissible information dialog.
+    * @param {*} message - Message value.
+    * @param {*} callBack - CallBack value.
+    * @param {*} customizeClassName - CustomizeClassName value.
+    */
     alert(message, callBack, customizeClassName) {
 
         if (document.querySelectorAll('div.iweby-alert-dialog').length > 0) {
@@ -3330,11 +3300,11 @@ class iwebyKit {
     }
 
     /**
-     * Displays a confirmation dialog and reports the selected action.
-     * @param {*} message - Message value.
-     * @param {*} callBack - CallBack value.
-     * @param {*} customizeClassName - CustomizeClassName value.
-     */
+    * Displays a confirmation dialog and reports the selected action.
+    * @param {*} message - Message value.
+    * @param {*} callBack - CallBack value.
+    * @param {*} customizeClassName - CustomizeClassName value.
+    */
     confirm(message, callBack, customizeClassName) {
 
         if (document.querySelectorAll('div.iweby-alert-dialog').length > 0) {
@@ -3432,17 +3402,17 @@ class iwebyKit {
     }
 
     /**
-     * Displays a blocking information dialog containing caller-supplied markup.
-     *
-     * SECURITY: `htmlContent` is inserted as HTML. Only pass static application
-     * templates or content sanitized with a maintained HTML sanitizer. Never
-     * pass raw user input or an untrusted API response.
-     *
-     * @param {string|Node} htmlContent - Trusted markup string or prepared DOM node.
-     * @param {Function} initFunc - Optional callback after the dialog is mounted.
-     * @param {Function} callBack - Optional callback after the dialog closes.
-     * @param {string} customizeClassName - Optional CSS class for this dialog.
-     */
+    * Displays a blocking information dialog containing caller-supplied markup.
+    *
+    * SECURITY: `htmlContent` is inserted as HTML. Only pass static application
+    * templates or content sanitized with a maintained HTML sanitizer. Never
+    * pass raw user input or an untrusted API response.
+    *
+    * @param {string|Node} htmlContent - Trusted markup string or prepared DOM node.
+    * @param {Function} initFunc - Optional callback after the dialog is mounted.
+    * @param {Function} callBack - Optional callback after the dialog closes.
+    * @param {string} customizeClassName - Optional CSS class for this dialog.
+    */
     dialog(htmlContent, initFunc, callBack, customizeClassName) {
 
         if (document.querySelector('div.iweby-info-dialog')) {
@@ -3474,7 +3444,8 @@ class iwebyKit {
                 detailsDiv.appendChild(htmlContent);
             }
 
-            const closeButton = document.createElement('a');
+            const closeButton = document.createElement('button');
+            closeButton.type = 'button';
             closeButton.classList.add('btn');
             closeButton.classList.add('btn-close');
             closeButton.addEventListener('click', thisInstance.deBounce(function(e) {
@@ -3519,16 +3490,16 @@ class iwebyKit {
     }
 
     /**
-     * Opens the standalone iModalDialog component.
-     *
-     * SECURITY: htmlContent is interpreted as HTML. Only pass trusted templates
-     * or sanitized markup. For plain text, create a text node and wrap it in an
-     * element before passing it, or use a text-only alert/confirm message.
-     *
-     * @param {string|Node} htmlContent - Trusted content inserted into the modal.
-     * @param {Function} initFunc - Optional callback after modal creation.
-     * @param {Object} options - Title, className/ClassName, width, and height.
-     */
+    * Opens the standalone iModalDialog component.
+    *
+    * SECURITY: htmlContent is interpreted as HTML. Only pass trusted templates
+    * or sanitized markup. For plain text, create a text node and wrap it in an
+    * element before passing it, or use a text-only alert/confirm message.
+    *
+    * @param {string|Node} htmlContent - Trusted content inserted into the modal.
+    * @param {Function} initFunc - Optional callback after modal creation.
+    * @param {Object} options - Title, className/ClassName, width, and height.
+    */
     modalDialog(htmlContent, initFunc, options) {
         const thisInstance = this;
         if(thisInstance.isValue(htmlContent)) {
@@ -3547,11 +3518,11 @@ class iwebyKit {
     }
 
     /**
-     * Displays a success or error message in the configured tips area.
-     * @param {*} message - Message value.
-     * @param {*} isSuccess - IsSuccess value.
-     * @param {*} callBack - CallBack value.
-     */
+    * Displays a success or error message in the configured tips area.
+    * @param {*} message - Message value.
+    * @param {*} isSuccess - IsSuccess value.
+    * @param {*} callBack - CallBack value.
+    */
     tipsMsg(message, isSuccess = false, callBack) {
         const thisInstance = this;
 
@@ -3597,628 +3568,14 @@ class iwebyKit {
             }
         }
     }
-
-    /**
-     * Registers one delegated event handler for a CSS selector.
-     * The callback receives the closest matching element and the original event.
-     * Use unBindEvent() with the same eventType/selector pair to remove it.
-     * @param {string} eventType - DOM event name (click, input, change, etc.).
-     * @param {string} selector - Valid CSS selector for matching descendants.
-     * @param {Function} callBack - Function invoked as (matchedElement, event).
-     */
-    bindEvent(eventType, selector, callBack) {
-        const thisInstance = this;
-
-        if (!thisInstance.eventMap[eventType]) {
-            thisInstance.eventMap[eventType] = [];
-        }
-
-        if (!thisInstance.eventListeners[eventType]) {
-            thisInstance.eventListeners[eventType] = function(e) {
-                const eventTarget = e.target instanceof Element
-                    ? e.target
-                    : e.target && e.target.parentElement;
-                if (!eventTarget) return;
-                (thisInstance.eventMap[eventType] || []).slice().forEach(function(item) {
-                    const target = eventTarget.closest(item.selector);
-                    if (target) item.callBack(target, e);
-                });
-            };
-            document.addEventListener(eventType, thisInstance.eventListeners[eventType]);
-        }
-
-        thisInstance.eventMap[eventType].push({
-            selector,
-            callBack
-        });
-    }
-
-    /**
-     * Removes delegated callbacks registered for a selector.
-     * @param {*} eventType - EventType value.
-     * @param {*} selector - Selector value.
-     */
-    unBindEvent(eventType, selector) {
-        if (this.eventMap[eventType]) {
-
-            this.eventMap[eventType] = this.eventMap[eventType].filter(item => item.selector !== selector);
-
-        }
-    }
-
-    /**
-     * Dispatches a bubbling event on the first element matching a selector.
-     * @param {*} eventType - EventType value.
-     * @param {*} selector - Selector value.
-     */
-    triggerEvent(eventType, selector) {
-        const target = document.querySelector(selector);
-        if (target) {
-
-            const customEvent = new Event(eventType, {
-                bubbles: true,
-                cancelable: true
-            });
-            target.dispatchEvent(customEvent);
-        }
-    }
-
-    /**
-     * Checks whether a value is present and usable.
-     * @param {*} value - Value value.
-     */
-    isValue(value) {
-        if ((typeof value) === 'undefined' || value === null) {
-            return false;
-        }
-        else if (typeof HTMLElement !== 'undefined' && value instanceof HTMLElement) {
-            return value.isConnected || value.outerHTML.trim() !== '';
-        }
-        else if ((typeof value) === 'object') {
-            return Array.isArray(value) ? value.length > 0 : Object.keys(value).length > 0;
-        }
-
-        return value.toString().trim() !== '';
-    }
-
-    /**
-     * Compares two values with optional case sensitivity.
-     * @param {*} value1 - Value1 value.
-     * @param {*} value2 - Value2 value.
-     * @param {*} sensitive - Sensitive value.
-     */
-    isMatch(value1, value2, sensitive = false) {
-        const thisInstance = this;
-
-        if (thisInstance.isValue(value1) && thisInstance.isValue(value2)) {
-            const trimmedValue1 = (value1.toString().trim());
-            const trimmedValue2 = (value2.toString().trim());
-            return (sensitive) ? (trimmedValue1 === trimmedValue2) : (trimmedValue1.toLowerCase() === trimmedValue2.toLowerCase());
-        }
-
-        return false;
-    }
-
-    /**
-     * Validates a numeric string without silently accepting locale separators.
-     *
-     * Normal mode accepts signed integers and decimal values (including `.5`
-     * and `1.` while a user is editing). Digital mode accepts digits only.
-     * Exponential notation and thousands separators are intentionally rejected.
-     *
-     * @param {string|number} value - Value to validate.
-     * @param {boolean} digitalMode - When true, only 0-9 are accepted.
-     * @returns {boolean} Whether the value matches the selected numeric rule.
-     */
-    isNumber(value, digitalMode = false) {
-        if (value === null || typeof value === 'undefined') return false;
-        const input = String(value).trim();
-        if (!input) return false;
-        return digitalMode
-            ? /^\d+$/.test(input)
-            : /^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(input) && Number.isFinite(Number(input));
-    }
-
-    /**
-     * Validates an email address.
-     * @param {*} value - Value value.
-     */
-    isEmail(value) {
-        const thisInstance = this;
-        const reg = /^([A-Za-z0-9_\-\.])+@([A-Za-z0-9_\-\.])+\.[A-Za-z]{2,}$/;
-
-        if (thisInstance.isValue(value)) {
-            return reg.test(value);
-        }
-
-        return false;
-    }
-
-    /**
-     * Validates the library's current password policy: at least six characters,
-     * including at least one lowercase letter, uppercase letter, and digit.
-     * This is a client-side convenience check, not an authentication control.
-     * @param {string} value - Password candidate.
-     * @returns {boolean} Whether the value satisfies the rule.
-     */
-    isPassword(value) {
-        const thisInstance = this;
-        const reg = /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z]).{6,}$/;
-
-        if (thisInstance.isValue(value)) {
-            return reg.test(value);
-        }
-
-        return false;
-    }
-
-    /**
-     * Validates a real calendar date in one of the documented formats.
-     * Supported formats: Y-m-d / YYYY-MM-DD, d/m/Y / DD/MM/YYYY,
-     * m/d/Y / MM/DD/YYYY, plus slash or dash separators for these orders.
-     * Unknown formats fail closed rather than being guessed.
-     *
-     * @param {string} value - Date string to validate.
-     * @param {string} format - Expected date layout (defaults to Y-m-d).
-     * @returns {boolean} True only when year, month, and day form a real date.
-     */
-    isDate(value, format = 'Y-m-d') {
-        if (!this.isValue(value)) return false;
-
-        const input = String(value).trim();
-        const normalizedFormat = String(format || 'Y-m-d').toUpperCase();
-        const layouts = {
-            'Y-M-D': { regex: /^(\d{4})([-/])(\d{1,2})\2(\d{1,2})$/, order: ['year', 'month', 'day'] },
-            'YYYY-MM-DD': { regex: /^(\d{4})([-/])(\d{1,2})\2(\d{1,2})$/, order: ['year', 'month', 'day'] },
-            'D/M/Y': { regex: /^(\d{1,2})([-/])(\d{1,2})\2(\d{4})$/, order: ['day', 'month', 'year'] },
-            'DD/MM/YYYY': { regex: /^(\d{1,2})([-/])(\d{1,2})\2(\d{4})$/, order: ['day', 'month', 'year'] },
-            'M/D/Y': { regex: /^(\d{1,2})([-/])(\d{1,2})\2(\d{4})$/, order: ['month', 'day', 'year'] },
-            'MM/DD/YYYY': { regex: /^(\d{1,2})([-/])(\d{1,2})\2(\d{4})$/, order: ['month', 'day', 'year'] }
-        };
-
-        const layout = layouts[normalizedFormat];
-        if (!layout) return false;
-        const match = input.match(layout.regex);
-        if (!match) return false;
-
-        const dateParts = [match[1], match[3], match[4]];
-        const parts = {};
-        layout.order.forEach((part, index) => { parts[part] = Number(dateParts[index]); });
-        const { year, month, day } = parts;
-        if (!Number.isInteger(year) || year < 1 || year > 9999 ||
-            !Number.isInteger(month) || month < 1 || month > 12 ||
-            !Number.isInteger(day) || day < 1) return false;
-
-        // Compare the resulting date parts to reject rollover dates such as Feb 31.
-        const date = new Date(0);
-        date.setHours(0, 0, 0, 0);
-        date.setFullYear(year, month - 1, day);
-        return date.getFullYear() === year &&
-            date.getMonth() === month - 1 &&
-            date.getDate() === day;
-    }
-
-    /**
-     * Validates a time value.
-     * @param {*} value - Value value.
-     */
-    isTime(value) {
-        const thisInstance = this;
-        const reg = /^(\d{2}):(\d{2})$/;
-
-        if (thisInstance.isValue(value)) {
-            const match = reg.exec(value);
-            if (match) {
-                const hours = parseInt(match[1], 10);
-                const minutes = parseInt(match[2], 10);
-                return (hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59);
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Formats a byte count as a human-readable size.
-     * @param {*} bytes - Bytes value.
-     * @param {*} decimals - Decimals value.
-     */
-    formatBytes(bytes, decimals = 2) {
-        const size = Number(bytes);
-        if (!Number.isFinite(size) || size <= 0) return '0 Bytes';
-
-        const k = 1024;
-        const precision = Number.isFinite(Number(decimals)) ? Math.max(0, Math.min(20, Number(decimals))) : 2;
-        const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB'];
-        const index = Math.min(sizes.length - 1, Math.floor(Math.log(size) / Math.log(k)));
-        return parseFloat((size / Math.pow(k, index)).toFixed(precision)) + ' ' + sizes[index];
-    }
-
-    /**
-     * Formats a numeric value for display.
-     * @param {*} value - Value value.
-     * @param {*} currencyMode - CurrencyMode value.
-     * @param {*} decimal - Decimal value.
-     * @param {*} autoBeautify - AutoBeautify value.
-     */
-    formatNumber(value, currencyMode, decimal = 2, autoBeautify = true) {
-        const thisInstance = this;
-
-        if (value === null || typeof value === 'undefined') return 0;
-        value = String(value).replace(/[^\d\-\.]/g, '');
-        if (thisInstance.isNumber(value)) {
-            if (thisInstance.isNumber(decimal) && parseInt(decimal) > 0) {
-                let power10 = Math.pow(10, decimal);
-                value = value * power10;
-                value = (Math.round(value) / power10).toString();
-                let dpp = value.indexOf('.');
-                if (dpp < 0) {
-                    dpp = value.length;
-                    value += '.';
-                }
-                while (value.length <= dpp + decimal) {
-                    value += '0';
-                }
-            }
-            if (autoBeautify) {
-                value = value.toString().replace(/(\.\d+?)0+$/g, '$1');
-                value = value.toString().replace(/(\.0)$/g, '');
-            }
-            if (thisInstance.isMatch(currencyMode, true)) {
-                const [integerPart, decimalPart] = value.toString().split('.');
-                const formattedInteger = integerPart.replace(/(\d)(?=(\d{3})+$)/g, '$1,');
-                return decimalPart ? (formattedInteger + '.' + decimalPart) : formattedInteger;
-            }
-            else {
-                return value;
-            }
-        }
-        return 0;
-    }
-
-    /**
-     * Formats a date-like input using the supported PHP-style tokens.
-     * Supported patterns include Y-m-d, Y-m-d H:i:s, d/m/Y, H:i, Y, m, and d.
-     * Uses local browser time; it does not convert between time zones.
-     * @param {Date|string|number} value - Date input; omitted means now.
-     * @param {string} format - Output format pattern.
-     * @returns {string|number} Formatted date/time component.
-     */
-    formatDateTime(value, format = 'Y-m-d H:i:s') {
-        const thisInstance = this;
-
-        let now = ((thisInstance.isValue(value)) ? new Date(value) : new Date());
-        // Invalid date input should not leak NaN fragments into generated strings.
-        if (Number.isNaN(now.getTime())) now = new Date();
-        let year = now.getFullYear();
-        let month = now.getMonth() + 1;
-        let day = now.getDate();
-        let hour = now.getHours();
-        let minute = now.getMinutes();
-        let second = now.getSeconds();
-        if (month.toString().length == 1) {
-            month = '0' + month;
-        }
-        if (day.toString().length == 1) {
-            day = '0' + day;
-        }
-        if (hour.toString().length == 1) {
-            hour = '0' + hour;
-        }
-        if (minute.toString().length == 1) {
-            minute = '0' + minute;
-        }
-        if (second.toString().length == 1) {
-            second = '0' + second;
-        }
-
-        let dateTime = '';
-        switch (format) {
-            case 'Y-m-d H:i:s':
-                dateTime = year + '-' + month + '-' + day + ' ' + hour + ':' + minute + ':' + second;
-                break;
-            case 'Y-m-d H:i':
-                dateTime = year + '-' + month + '-' + day + ' ' + hour + ':' + minute;
-                break;
-            case 'd/m/Y H:i:s':
-                dateTime = day + '/' + month + '/' + year + ' ' + hour + ':' + minute + ':' + second;
-                break;
-            case 'd/m/Y H:i':
-                dateTime = day + '/' + month + '/' + year + ' ' + hour + ':' + minute;
-                break;
-            case 'Y-m-d':
-                dateTime = year + '-' + month + '-' + day;
-                break;
-            case 'd/m/Y':
-                dateTime = day + '/' + month + '/' + year;
-                break;
-            case 'H:i:s':
-                dateTime = hour + ':' + minute + ':' + second;
-                break;
-            case 'H:i':
-                dateTime = hour + ':' + minute;
-                break;
-            case 'Y':
-                dateTime = year;
-                break;
-            case 'm':
-                dateTime = month;
-                break;
-            case 'd':
-                dateTime = day;
-                break;
-            case 'h':
-                dateTime = hour;
-                break;
-            case 'i':
-                dateTime = minute;
-                break;
-            case 's':
-                dateTime = second;
-                break;
-        }
-        return dateTime;
-    }
-
-    /**
-     * Formats a duration in seconds as a clock value.
-     * @param {*} seconds - Seconds value.
-     */
-    formatTime(seconds = 0) {
-        const hrs = Math.floor(seconds / 3600);
-        const mins = Math.floor((seconds % 3600) / 60).toString().padStart(2, '0');
-        const secs = Math.floor(seconds % 60).toString().padStart(2, '0');
-        return (hrs > 0) ? (hrs.toString().padStart(2, '0') + ':' + mins + ':' + secs) : (mins + ':' + secs);
-    }
-
-    /**
-     * Writes a cookie using the configured project path and browser security attributes.
-     * @param {*} key - Key value.
-     * @param {*} value - Value value.
-     * @param {*} exdays - Exdays value.
-     */
-    setCookie(key, value, exdays = 14) {
-        const thisInstance = this;
-
-        if (navigator.cookieEnabled) {
-            if (thisInstance.isValue(key)) {
-                const d = new Date();
-                d.setTime(d.getTime() + (exdays * 24 * 60 * 60 * 1000));
-                const expires = 'expires=' + d.toUTCString();
-                const pathParts = window.location.pathname.split('/');
-                const projectFolder = ((pathParts.length > 1 && pathParts[1] !== '') ? '/' + pathParts[1] + '/' : '/');
-                const secure = window.location.protocol === 'https:' ? ';Secure' : '';
-                document.cookie = encodeURIComponent(String(key)) + '=' + encodeURIComponent(String(value)) + ';' + expires + ';path=' + projectFolder + ';SameSite=Lax' + secure;
-            }
-        }
-        else {
-            alert('Cookies Blocked or not supported by your browser.');
-        }
-    }
-
-    /**
-     * Reads and decodes a cookie value by name.
-     * @param {*} key - Key value.
-     */
-    getCookie(key) {
-        const thisInstance = this;
-
-        if (navigator.cookieEnabled) {
-            if (thisInstance.isValue(key)) {
-                const name = encodeURIComponent(String(key)) + '=';
-                const ca = document.cookie.split(';');
-                for (let i = 0; i < ca.length; i++) {
-                    let c = ca[i].trim();
-                    if (c.indexOf(name) === 0) {
-                        const rawValue = c.substring(name.length, c.length);
-                        try { return decodeURIComponent(rawValue); } catch (error) { return rawValue; }
-                    }
-                }
-            }
-        }
-        else {
-            alert('Cookies Blocked or not supported by your browser.');
-        }
-        return '';
-    }
-
-    /**
-     * Expires a cookie with the specified name.
-     * @param {*} key - Key value.
-     */
-    deleteCookie(key) {
-        const thisInstance = this;
-        thisInstance.setCookie(key, '', -1);
-    }
-
-    /**
-     * Stores a JSON-serializable value with a small type envelope so Date, Map,
-     * Set, and undefined values can be restored by getLocalStorage(). Do not
-     * store authentication tokens or other secrets in localStorage.
-     * @param {string} key - Storage key.
-     * @param {*} value - Value to serialize.
-     */
-    setLocalStorage(key, value) {
-        const thisInstance = this;
-        try {
-            const data = {
-                type: thisInstance.typeOfValue(value),
-                value: thisInstance.serializeValue(value)
-            };
-            localStorage.setItem(key, JSON.stringify(data));
-        } catch (error) {
-            alert(`Write Storage failed [${key}]: ${error}`);
-        }
-    }
-
-    /**
-     * Reads a previously stored value and restores its supported JavaScript type.
-     * Returns the supplied fallback for a missing or malformed entry.
-     * @param {string} key - Storage key.
-     * @param {*} defaultValue - Value returned when no usable entry exists.
-     * @returns {*} Stored value or defaultValue.
-     */
-    getLocalStorage(key, defaultValue = null) {
-        const thisInstance = this;
-        try {
-            const item = localStorage.getItem(key);
-            if (!item) { return defaultValue; }
-
-            const { type, value } = JSON.parse(item);
-            return thisInstance.deserializeValue(type, value);
-        } catch (error) {
-            alert(`Read Storage failed [${key}]: ${error}`);
-            return defaultValue;
-        }
-    }
-
-    /**
-     * Removes one localStorage entry or clears the storage area.
-     * @param {*} key - Key value.
-     */
-    deleteLocalStorage(key) {
-        try {
-            if (key) localStorage.removeItem(key);
-            else localStorage.clear();
-        } catch (error) {
-            console.warn('Delete Storage failed:', error);
-            return false;
-        }
-        return true;
-    }
-
-    /**
-     * Returns the library storage type for a value.
-     * @param {*} value - Value value.
-     */
-    typeOfValue(value) {
-        if (value === null) return 'null';
-        if (value === undefined) return 'undefined';
-        if (value instanceof Date) return 'date';
-        if (value instanceof Map) return 'map';
-        if (value instanceof Set) return 'set';
-        if (Array.isArray(value)) return 'array';
-        return typeof value;
-    }
-
-    /**
-     * Converts a supported value into a JSON-compatible representation.
-     * @param {*} value - Value value.
-     */
-    serializeValue(value) {
-        if (value === undefined) return null;
-        if (value instanceof Date) return value.toISOString();
-        if (value instanceof Map) return Array.from(value.entries());
-        if (value instanceof Set) return Array.from(value);
-        return value;
-    }
-
-    /**
-     * Restores a value from its stored type and representation.
-     * @param {*} type - Type value.
-     * @param {*} value - Value value.
-     */
-    deserializeValue(type, value) {
-        switch (type) {
-            case 'date': return new Date(value);
-            case 'map': return new Map(value);
-            case 'set': return new Set(value);
-            case 'undefined': return undefined;
-            default: return value;
-        }
-    }
     
-    /**
-     * Escapes five HTML-sensitive characters for safe use in an HTML text/quoted
-     * attribute context. Prefer textContent when creating DOM nodes directly.
-     * This function does not sanitize CSS, URLs, JavaScript, or arbitrary HTML.
-     * @param {*} str - Input value to convert to a string and escape.
-     * @returns {string} HTML-escaped text.
-     */
-    escapeHTML(str) {
-        return String(str)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-    }
-
-    /**
-     * Prevents rapid duplicate invocation of an event callback.
-     *
-     * The lock lasts for `lockMs` after the callback returns. It is intended
-     * for synchronous event handlers (for example, button clicks); it is not
-     * a replacement for a request-in-flight flag around asynchronous work.
-     *
-     * @param {Function} fn - Callback to invoke once per lock window.
-     * @param {number} lockMs - Minimum lock duration in milliseconds.
-     * @returns {Function} Wrapped callback preserving `this` and arguments.
-     */
-    onceWrapper(fn, lockMs = 500) {
-        if (typeof fn !== 'function') {
-            throw new TypeError('onceWrapper expects a function.');
-        }
-
-        const safeLockMs = Number.isFinite(Number(lockMs))
-            ? Math.max(0, Number(lockMs))
-            : 500;
-        let locked = false;
-
-        return function(...args) {
-            if (locked) return false;
-            locked = true;
-            try {
-                return fn.apply(this, args);
-            } finally {
-                setTimeout(() => { locked = false; }, safeLockMs);
-            }
-        };
-    }
-
-    /**
-     * Returns a debounced callback that runs after calls stop for `delay` ms.
-     * By default it prevents the triggering event's default action; pass false
-     * for input/change handlers where preventing the event is not desired.
-     * @param {Function} callBack - Function to invoke after the quiet period.
-     * @param {number} delay - Debounce delay in milliseconds.
-     * @param {boolean} prevent - Whether to call preventDefault() on the event.
-     * @returns {Function} Debounced event callback.
-     */
-    deBounce(callBack, delay = 100, prevent = true) {
-        if (typeof callBack !== 'function') {
-            throw new TypeError('deBounce expects a function.');
-        }
-        const safeDelay = Number.isFinite(Number(delay)) ? Math.max(0, Number(delay)) : 100;
-        let timeout;
-        return function(e) {
-
-            if (prevent) {
-                if (e && typeof e.preventDefault === 'function') {
-                    e.preventDefault();
-                }
-            }
-
-            clearTimeout(timeout);
-
-            const context = this;
-            const args = arguments;
-
-            timeout = setTimeout(() => callBack.apply(context, args), safeDelay);
-        };
-    }
-
-    /**
-     * Displays or removes the shared loading overlay.
-     * @param {*} status - Status value.
-     * @param {*} value - Value value.
-     */
     showBusy(status, value) {
         const thisInstance = this;
 
         if (thisInstance.isMatch(status, 1) || thisInstance.isMatch(status, true)) {
-            if (thisInstance.busyHideTimer) {
-                clearTimeout(thisInstance.busyHideTimer);
-                thisInstance.busyHideTimer = null;
+            if (thisInstance.busyTimer) {
+                clearTimeout(thisInstance.busyTimer);
+                thisInstance.busyTimer = null;
             }
             if (document.querySelectorAll('div.iweby-processing').length === 0) {
 
@@ -4279,30 +3636,800 @@ class iwebyKit {
             if (thisInstance.isNumber(value, true)) {
                 microsecond = parseInt(value);
             }
-            if (thisInstance.busyHideTimer) clearTimeout(thisInstance.busyHideTimer);
-            thisInstance.busyHideTimer = setTimeout(function() {
+            if (thisInstance.busyTimer) clearTimeout(thisInstance.busyTimer);
+            thisInstance.busyTimer = setTimeout(function() {
                 if (thisInstance.busyCount > 0) return;
                 const processingDivs = document.querySelectorAll('div.iweby-processing');
                 processingDivs.forEach(function(div) { div.remove(); });
-                thisInstance.busyHideTimer = null;
+                thisInstance.busyTimer = null;
             }, microsecond);
         }
     }
 
     /**
-     * Scrolls the page to a selected element.
-     * @param {*} element - Element value.
-     * @param {*} offset - Offset value.
-     * @param {*} callBack - CallBack value.
-     */
-    scrollTo(element, offset, callBack) {
+    * Registers one delegated event handler for a CSS selector.
+    * The callback receives the closest matching element and the original event.
+    * Use unBindEvent() with the same eventType/selector pair to remove it.
+    * @param {string} eventType - DOM event name (click, input, change, etc.).
+    * @param {string} selector - Valid CSS selector for matching descendants.
+    * @param {Function} callBack - Function invoked as (matchedElement, event).
+    */
+    bindEvent(eventType, selector, callBack) {
         const thisInstance = this;
+
+        if (!thisInstance.eventMap[eventType]) {
+            thisInstance.eventMap[eventType] = [];
+        }
+
+        if (!thisInstance.eventListeners[eventType]) {
+            thisInstance.eventListeners[eventType] = function(e) {
+                const eventTarget = e.target instanceof Element
+                    ? e.target
+                    : e.target && e.target.parentElement;
+                if (!eventTarget) return;
+                (thisInstance.eventMap[eventType] || []).slice().forEach(function(item) {
+                    const target = eventTarget.closest(item.selector);
+                    if (target) item.callBack(target, e);
+                });
+            };
+            document.addEventListener(eventType, thisInstance.eventListeners[eventType]);
+        }
+
+        thisInstance.eventMap[eventType].push({
+            selector,
+            callBack
+        });
+    }
+
+    /**
+    * Removes delegated callbacks registered for a selector.
+    * @param {*} eventType - EventType value.
+    * @param {*} selector - Selector value.
+    */
+    unBindEvent(eventType, selector) {
+        if (this.eventMap[eventType]) {
+
+            this.eventMap[eventType] = this.eventMap[eventType].filter(item => item.selector !== selector);
+
+        }
+    }
+
+    /**
+    * Dispatches a bubbling event on the first element matching a selector.
+    * @param {*} eventType - EventType value.
+    * @param {*} selector - Selector value.
+    */
+    triggerEvent(eventType, selector) {
+        const target = document.querySelector(selector);
+        if (target) {
+
+            const customEvent = new Event(eventType, {
+                bubbles: true,
+                cancelable: true
+            });
+            target.dispatchEvent(customEvent);
+        }
+    }
+
+    /**
+    * Determine whether a value is considered "present" / non-empty.
+    *
+    * Rules:
+    *   - undefined / null          -> false
+    *   - false                     -> false  (explicitly treated as empty)
+    *   - NaN                       -> false  (explicitly treated as empty)
+    *   - 0 / -0 / 0n               -> true by default; false when zeroAsEmpty is true
+    *   - HTMLElement               -> true if attached to DOM or has non-empty outerHTML
+    *   - Array                     -> true if length > 0
+    *   - Plain object              -> true if it has at least one own enumerable key
+    *   - Other primitives          -> true if their string form is non-empty after trim
+    */
+    isValue(value, zeroAsEmpty = false) {
+        // Nullish values are always considered empty.
+        if (typeof value === 'undefined' || value === null) {
+            return false;
+        }
+
+        // Booleans: false is treated as empty, true as present.
+        if (typeof value === 'boolean') {
+            return value;
+        }
+
+        // NaN is treated as empty. Use Number.isNaN (not global isNaN) so that
+        // numeric strings like 'abc' are not misclassified.
+        if (typeof value === 'number' && Number.isNaN(value)) {
+            return false;
+        }
+
+        // Numeric zero is configurable. Note: `-0 === 0` is true, so this also
+        // covers negative zero. BigInt zero is handled separately.
+        if (zeroAsEmpty) {
+            if (typeof value === 'number' && value === 0) {
+                return false;
+            }
+            if (typeof value === 'bigint' && value === 0n) {
+                return false;
+            }
+        }
+
+        // DOM element: treat as present when it is connected to the document
+        // OR when its serialized HTML is non-empty.
+        // The typeof guard keeps this safe in non-browser environments (SSR/Worker).
+        if (typeof HTMLElement !== 'undefined' && value instanceof HTMLElement) {
+            return value.isConnected || value.outerHTML.trim() !== '';
+        }
+
+        // Collections: non-empty array or object with at least one own key.
+        if (typeof value === 'object') {
+            return Array.isArray(value)
+                ? value.length > 0
+                : Object.keys(value).length > 0;
+        }
+
+       // Primitives: non-empty after trimming whitespace.
+       // Note: 0 falls through here and returns true ('0' is non-empty),
+       // which matches the intended "0 is a valid value" semantics.
+       return value.toString().trim() !== '';
+    }
+
+    /**
+    * Compare two values for equality after normalizing them to trimmed strings.
+    *
+    * Normalization:
+    *   - Both values must be "present" per isValue(); otherwise returns false.
+    *   - Each value is converted via toString() and trimmed of whitespace.
+    *   - When caseSensitive is false (default), comparison is case-insensitive.
+    *
+    * Notes:
+    *   - Objects/arrays are compared by their toString() form (e.g. '[object Object]',
+    *     '1,2'), so distinct objects may compare equal. Restrict inputs to primitives
+    *     if that is not desired.
+    *
+    * @param {*} value1
+    * @param {*} value2
+    * @param {boolean} [caseSensitive=false] - When true, comparison is case-sensitive.
+    * @returns {boolean}
+    */
+    isMatch(value1, value2, caseSensitive = false) {
+        // Both sides must be considered present (non-empty).
+        if (this.isValue(value1) && this.isValue(value2)) {
+            // Normalize to trimmed strings.
+            const trimmedValue1 = value1.toString().trim();
+            const trimmedValue2 = value2.toString().trim();
+
+            // Case-sensitive vs case-insensitive comparison.
+            return caseSensitive
+                ? trimmedValue1 === trimmedValue2
+                : trimmedValue1.toLowerCase() === trimmedValue2.toLowerCase();
+        }
+
+        return false;
+    }
+
+    /**
+    * Validate an email address.
+    *
+    * Returns false for empty/missing values (per isValue()).
+    * Note: the regex is intentionally pragmatic, not full RFC 5322.
+    * It rejects some technically valid addresses (e.g. 'user+tag@example.com')
+    * and accepts a few malformed ones (e.g. consecutive dots).
+    * Tighten the pattern if stricter validation is required.
+    *
+    * @param {*} value
+    * @returns {boolean}
+    */
+    isEmail(value) {
+        // Only test values that are considered present.
+        if (!this.isValue(value)) {
+            return false;
+        }
+        
+        // Normalize input to a trimmed string.
+        const trimmedValue = value.toString().trim();
+        
+        // Local-part and domain: letters, digits, underscore, hyphen, dot.
+        // TLD: at least two ASCII letters.
+        const reg = /^([A-Za-z0-9_\-\.])+@([A-Za-z0-9_\-\.])+\.[A-Za-z]{2,}$/;
+        return reg.test(trimmedValue);
+    }
+    
+    /**
+    * Validate a password.
+    *
+    * Requirements (matches i18n errorPasswordFormat):
+    *   - At least 6 characters
+    *   - Contains at least one digit
+    *   - Contains at least one lowercase letter
+    *   - Contains at least one uppercase letter
+    *
+    * Returns false for empty/missing values (per isValue()).
+    * Note: the pattern allows any character for the length check, including
+    * whitespace. Add \S{6,} or (?!.*\s) if whitespace should be rejected.
+    *
+    * @param {*} value
+    * @returns {boolean}
+    */
+    isPassword(value) {
+        // Only test values that are considered present.
+        if (!this.isValue(value)) {
+            return false;
+        }
+        
+        // Normalize input to a trimmed string.
+        const trimmedValue = value.toString().trim();
+        
+        // Lookaheads enforce the character-class requirements; .{6,} enforces length.
+        const reg = /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z]).{6,}$/;
+        return reg.test(trimmedValue);
+    }
+    
+    /**
+    * Validate a numeric string (or number, coerced to string).
+    *
+    * Modes:
+    *   - digitalMode = true  : digits only, non-negative integer (no sign, no decimal).
+    *   - digitalMode = false : optional leading '-', optional decimal part.
+    *                           Accepts '123', '-123', '123.', '.5', '-0.5'.
+    *                           Rejects '+1', '1e3', whitespace, 'Infinity', 'NaN'.
+    *
+    * Returns false for empty/missing values (per isValue()).
+    *
+    * @param {*} value
+    * @param {boolean} [digitalMode=false] - When true, only non-negative integers.
+    * @returns {boolean}
+    */
+    isNumber(value, digitalMode = false) {
+        // Only test values that are considered present.
+        if (!this.isValue(value)) {
+            return false;
+        }
+        
+        // Normalize input to a trimmed string.
+        const trimmedValue = value.toString().trim();
+        
+        return digitalMode
+            // Non-negative integer: one or more digits, nothing else.
+            ? /^\d+$/.test(trimmedValue)
+            // Signed decimal: optional '-', then either 'digits[.digits?]' or '.digits'.
+            // Number.isFinite additionally guards against huge strings that
+            // overflow to Infinity (e.g. 400 nines).
+            : /^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmedValue)
+                && Number.isFinite(Number(trimmedValue));
+        
+    }
+
+    /**
+    * Validate a date string against one of the supported formats.
+    *
+    * Supported formats (literal separators, 4-digit year, 2-digit month/day):
+    *   'Y-m-d'  e.g. 2024-03-15
+    *   'd-m-Y'  e.g. 15-03-2024
+    *   'Y/m/d'  e.g. 2024/03/15
+    *   'd/m/Y'  e.g. 15/03/2024
+    *
+    * Returns false for empty/missing values (per isValue()).
+    * Rejects non-existent dates such as 2024-02-30 or 31-04-2024.
+    *
+    * @param {*} value
+    * @param {string} [format='Y-m-d'] - One of the supported formats above.
+    * @returns {boolean}
+    */
+   isDate(value, format = 'Y-m-d') {
+       // Only test values that are considered present.
+       if (!this.isValue(value)) {
+           return false;
+       }
+
+       // Normalize input to a trimmed string.
+       const trimmedValue = value.toString().trim();
+
+       // Map each supported format to: [regex source, token order].
+       // Token order tells us how to read the captured groups back.
+       const formatMap = {
+           'Y-m-d': [/^(\d{4})-(\d{2})-(\d{2})$/, ['Y', 'm', 'd']],
+           'd-m-Y': [/^(\d{2})-(\d{2})-(\d{4})$/, ['d', 'm', 'Y']],
+           'Y/m/d': [/^(\d{4})\/(\d{2})\/(\d{2})$/, ['Y', 'm', 'd']],
+           'd/m/Y': [/^(\d{2})\/(\d{2})\/(\d{4})$/, ['d', 'm', 'Y']]
+       };
+
+       const entry = formatMap[format];
+       if (!entry) {
+           // Unknown format: fail closed.
+           return false;
+       }
+
+       const [regex, tokenOrder] = entry;
+       const match = regex.exec(trimmedValue);
+       if (!match) {
+           return false;
+       }
+
+       // Map captured groups back to token names.
+       const parts = {};
+       tokenOrder.forEach((token, index) => {
+           parts[token] = Number(match[index + 1]);
+       });
+
+       const year = parts.Y;
+       const month = parts.m;
+       const day = parts.d;
+
+       // Range checks before constructing Date.
+       if (month < 1 || month > 12) return false;
+       if (day < 1 || day > 31) return false;
+
+       // Construct Date and verify no overflow (e.g. Feb 30 -> Mar 1).
+       const date = new Date(year, month - 1, day);
+       if (
+           date.getFullYear() !== year ||
+           date.getMonth() !== month - 1 ||
+           date.getDate() !== day
+       ) {
+           return false;
+       }
+
+       return true;
+   }
+
+    /**
+    * Validate a time string in 24-hour 'HH:mm' format.
+    *
+    * Rules:
+    *   - Exactly two digits for hour (00-23) and two digits for minute (00-59).
+    *   - Separator must be a colon ':'.
+    *   - Leading/trailing whitespace is trimmed before validation.
+    *
+    * Returns false for empty/missing values (per isValue()).
+    *
+    * @param {*} value
+    * @returns {boolean}
+    */
+    isTime(value) {
+        // Only test values that are considered present.
+        if (!this.isValue(value)) {
+            return false;
+        }
+
+        // Normalize input to a trimmed string.
+        const trimmedValue = value.toString().trim();
+
+        // Match exactly HH:mm (two-digit hour and minute).
+        const reg = /^(\d{2}):(\d{2})$/;
+
+        const match = reg.exec(trimmedValue);
+        if (match) {
+            const hours = Number(match[1]);
+            const minutes = Number(match[2]);
+            // Hour: 00-23 (non-negative is guaranteed by \d{2}).
+            // Minute: 00-59.
+            return hours <= 23 && minutes <= 59;
+        }
+
+        // No match: not a valid 'HH:mm' string.
+        return false;
+    }
+
+    /**
+    * Format a byte count into a human-readable string (e.g. '1.5 MB').
+    *
+    * @param {*} bytes - Number or numeric string. Non-finite or <= 0 returns '0 Bytes'.
+    * @param {number} [decimals=2] - Decimal places, clamped to 0-20.
+    * @returns {string}
+    */
+    formatBytes(bytes, decimals = 2) {
+        const size = Number(bytes);
+        if (!Number.isFinite(size) || size <= 0) return '0 Bytes';
+
+        const k = 1024;
+        // Clamp precision to 0-20; fall back to 2 for null/undefined/non-numeric.
+        const rawDecimals = (decimals === null || typeof decimals === 'undefined') ? 2 : Number(decimals);
+        const precision = Number.isFinite(rawDecimals) ? Math.max(0, Math.min(20, Math.floor(rawDecimals))) : 2;
+
+        const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB'];
+        const index = Math.min(sizes.length - 1, Math.floor(Math.log(size) / Math.log(k)));
+        return parseFloat((size / Math.pow(k, index)).toFixed(precision)) + ' ' + sizes[index];
+    }
+
+    /**
+    * Format a number, optionally with thousands separators (currency mode).
+    *
+    * Returns a string on success, or the number 0 on invalid input.
+    * NOTE: return type is inconsistent (string vs number). Callers should
+    * coerce or check before string operations.
+    *
+    * @param {*} value
+    * @param {*} currencyMode - Truthy (true or 'true') enables thousands separators.
+    * @param {number} [decimal=2] - Decimal places (must be a positive integer).
+    * @param {boolean} [autoBeautify=true] - Trim trailing zeros.
+    * @returns {string|number}
+    */
+    formatNumber(value, currencyMode, decimal = 2, autoBeautify = true) {
+        if (value === null || typeof value === 'undefined') return 0;
+
+        // Strip everything except digits, '-', '.'; isNumber() below still strictly validates.
+        value = String(value).replace(/[^\d\-\.]/g, '');
+
+        if (this.isNumber(value)) {
+            // Only apply decimal rounding when decimal is a positive integer.
+            const dec = Number(decimal);
+            if (Number.isInteger(dec) && dec > 0) {
+                const power10 = Math.pow(10, dec);
+                value = value * power10;
+                value = (Math.round(value) / power10).toString();
+
+                // Pad with trailing zeros up to the requested decimal places.
+                let dpp = value.indexOf('.');
+                if (dpp < 0) {
+                    dpp = value.length;
+                    value += '.';
+                }
+                while (value.length <= dpp + dec) {
+                    value += '0';
+                }
+            }
+
+            if (autoBeautify) {
+                value = value.toString().replace(/(\.\d+?)0+$/g, '$1');
+                value = value.toString().replace(/(\.0)$/g, '');
+            }
+
+            // Explicit check instead of isMatch(currencyMode, true) for clarity.
+            if (currencyMode === true || currencyMode === 'true') {
+                const [integerPart, decimalPart] = value.toString().split('.');
+                const formattedInteger = integerPart.replace(/(\d)(?=(\d{3})+$)/g, '$1,');
+                return decimalPart ? (formattedInteger + '.' + decimalPart) : formattedInteger;
+            }
+
+            return value;
+        }
+
+        return 0;
+    }
+
+    /**
+    * Format a Date (or date-like value) using one of the supported patterns.
+    *
+    * Supported formats:
+    *   'Y-m-d H:i:s', 'Y-m-d H:i', 'd/m/Y H:i:s', 'd/m/Y H:i',
+    *   'Y-m-d', 'd/m/Y', 'H:i:s', 'H:i',
+    *   'Y', 'm', 'd', 'h', 'i', 's'
+    *
+    * Unknown format returns '' (empty string).
+    * NOTE: string inputs are parsed via new Date(value); date-only strings like
+    * '2024-03-15' are treated as UTC midnight and may shift by one day in
+    * non-UTC time zones. Pass a Date or a full timestamp to avoid ambiguity.
+    *
+    * @param {*} value - Date, timestamp, or date string. Missing/invalid uses now.
+    * @param {string} [format='Y-m-d H:i:s']
+    * @returns {string}
+    */
+    formatDateTime(value, format = 'Y-m-d H:i:s') {
+        let now = this.isValue(value) ? new Date(value) : new Date();
+        if (Number.isNaN(now.getTime())) now = new Date();
+
+        const pad2 = (n) => String(n).padStart(2, '0');
+
+        const year = now.getFullYear();
+        const month = pad2(now.getMonth() + 1);
+        const day = pad2(now.getDate());
+        const hour = pad2(now.getHours());
+        const minute = pad2(now.getMinutes());
+        const second = pad2(now.getSeconds());
+
+        switch (format) {
+            case 'Y-m-d H:i:s': return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
+            case 'Y-m-d H:i':   return `${year}-${month}-${day} ${hour}:${minute}`;
+            case 'd/m/Y H:i:s': return `${day}/${month}/${year} ${hour}:${minute}:${second}`;
+            case 'd/m/Y H:i':   return `${day}/${month}/${year} ${hour}:${minute}`;
+            case 'Y-m-d':       return `${year}-${month}-${day}`;
+            case 'd/m/Y':       return `${day}/${month}/${year}`;
+            case 'H:i:s':       return `${hour}:${minute}:${second}`;
+            case 'H:i':         return `${hour}:${minute}`;
+            case 'Y':           return `${year}`;
+            case 'm':           return `${month}`;
+            case 'd':           return `${day}`;
+            case 'h':           return `${hour}`;
+            case 'i':           return `${minute}`;
+            case 's':           return `${second}`;
+            default:            return ''; // Unknown format: fail closed.
+        }
+    }
+
+    /**
+    * Format a duration in seconds as 'MM:SS' or 'HH:MM:SS'.
+    *
+    * Non-finite or negative input is treated as 0.
+    *
+    * @param {number} [seconds=0]
+    * @returns {string}
+    */
+    formatTime(seconds = 0) {
+        const total = Number(seconds);
+        const safe = Number.isFinite(total) && total > 0 ? Math.floor(total) : 0;
+
+        const hrs = Math.floor(safe / 3600);
+        const mins = String(Math.floor((safe % 3600) / 60)).padStart(2, '0');
+        const secs = String(safe % 60).padStart(2, '0');
+
+        return (hrs > 0) ? (String(hrs).padStart(2, '0') + ':' + mins + ':' + secs) : (mins + ':' + secs);
+    }
+
+
+    /**
+    * Write a cookie.
+    *
+    * @param {string} key
+    * @param {*} value - Coerced to string and URI-encoded.
+    * @param {number} [exdays=14] - Days until expiry. Non-finite falls back to 14.
+    */
+    setCookie(key, value, exdays = 14) {
+       if (!navigator.cookieEnabled) {
+           alert('Cookies Blocked or not supported by your browser.');
+           return;
+       }
+       if (!this.isValue(key)) return;
+
+       // Validate exdays; fall back to 14 for non-finite input.
+       const days = Number(exdays);
+       const safeDays = Number.isFinite(days) ? days : 14;
+
+       const d = new Date();
+       d.setTime(d.getTime() + (safeDays * 24 * 60 * 60 * 1000));
+       const expires = 'expires=' + d.toUTCString();
+
+       const pathParts = window.location.pathname.split('/');
+       const projectFolder = ((pathParts.length > 1 && pathParts[1] !== '') ? '/' + pathParts[1] + '/' : '/');
+       const secure = window.location.protocol === 'https:' ? ';Secure' : '';
+
+       document.cookie = encodeURIComponent(String(key)) + '='
+           + encodeURIComponent(String(value)) + ';'
+           + expires + ';path=' + projectFolder + ';SameSite=Lax' + secure;
+    }
+
+    /**
+    * Read a cookie by key. Returns '' if missing or cookies are disabled.
+    *
+    * @param {string} key
+    * @returns {string}
+    */
+    getCookie(key) {
+       if (!navigator.cookieEnabled) {
+           alert('Cookies Blocked or not supported by your browser.');
+           return '';
+       }
+       if (!this.isValue(key)) return '';
+
+       const name = encodeURIComponent(String(key)) + '=';
+       const ca = document.cookie.split(';');
+       for (let i = 0; i < ca.length; i++) {
+           const c = ca[i].trim();
+           if (c.indexOf(name) === 0) {
+               const rawValue = c.substring(name.length, c.length);
+               try { return decodeURIComponent(rawValue); } catch (error) { return rawValue; }
+           }
+       }
+       return '';
+    }
+
+    /**
+    * Delete a cookie by setting it to an expired value.
+    * NOTE: relies on setCookie()'s path derivation; if the path changed since
+    * the cookie was set, this may not remove it.
+    *
+    * @param {string} key
+    */
+    deleteCookie(key) {
+       this.setCookie(key, '', -1);
+    }
+
+    /**
+    * Store a value in localStorage with type metadata (Date/Map/Set preserved).
+    * NOTE: nested Map/Set inside arrays/objects are NOT recursively serialized.
+    *
+    * @param {string} key
+    * @param {*} value
+    */
+    setLocalStorage(key, value) {
+       if (!this.isValue(key)) return;
+       try {
+           const data = {
+               type: this.typeOfValue(value),
+               value: this.serializeValue(value)
+           };
+           localStorage.setItem(key, JSON.stringify(data));
+       } catch (error) {
+           alert(`Write Storage failed [${key}]: ${error}`);
+       }
+    }
+
+    /**
+    * Read a value from localStorage. Returns defaultValue if missing or corrupt.
+    *
+    * @param {string} key
+    * @param {*} [defaultValue=null]
+    * @returns {*}
+    */
+    getLocalStorage(key, defaultValue = null) {
+       if (!this.isValue(key)) return defaultValue;
+       try {
+           const item = localStorage.getItem(key);
+           if (!item) return defaultValue;
+
+           const { type, value } = JSON.parse(item);
+           return this.deserializeValue(type, value);
+       } catch (error) {
+           // Corrupt or non-JSON data: warn instead of alert to avoid noisy UX.
+           console.warn(`Read Storage failed [${key}]:`, error);
+           return defaultValue;
+       }
+    }
+
+    /**
+    * Remove one key, or clear all storage when key is empty/falsy.
+    *
+    * @param {string} [key] - Omit or pass '' to clear all localStorage.
+    * @returns {boolean} - true on success, false on failure.
+    */
+    deleteLocalStorage(key) {
+       try {
+           if (this.isValue(key)) localStorage.removeItem(key);
+           else localStorage.clear();
+       } catch (error) {
+           console.warn('Delete Storage failed:', error);
+           return false;
+       }
+       return true;
+    }
+
+    /**
+    * Return a type tag for a value, used for localStorage serialization.
+    * @param {*} value
+    * @returns {string}
+    */
+    typeOfValue(value) {
+       if (value === null) return 'null';
+       if (value === undefined) return 'undefined';
+       if (value instanceof Date) return 'date';
+       if (value instanceof Map) return 'map';
+       if (value instanceof Set) return 'set';
+       if (Array.isArray(value)) return 'array';
+       return typeof value;
+    }
+
+    /**
+    * Convert a value into a JSON-safe form for storage.
+    * @param {*} value
+    * @returns {*}
+    */
+    serializeValue(value) {
+       if (value === undefined) return null;
+       if (value instanceof Date) return value.toISOString();
+       if (value instanceof Map) return Array.from(value.entries());
+       if (value instanceof Set) return Array.from(value);
+       return value;
+    }
+
+    /**
+    * Reconstruct a value from its stored type and payload.
+    * @param {string} type
+    * @param {*} value
+    * @returns {*}
+    */
+    deserializeValue(type, value) {
+       switch (type) {
+           case 'date': return new Date(value);
+           case 'map': return new Map(value);
+           case 'set': return new Set(value);
+           case 'undefined': return undefined;
+           default: return value;
+       }
+    }
+    
+    /**
+    * Escape HTML special characters in a string.
+    *
+    * '&' is replaced first so that entities produced by later replacements
+    * are not double-escaped.
+    *
+    * @param {*} str - Coerced to string.
+    * @returns {string}
+    */
+    escapeHTML(str) {
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+        // Optional: also escape backtick for unquoted attributes / inline scripts:
+        // .replace(/`/g, '&#96;');
+    }
+
+    /**
+    * Wrap a function so it can only run once per lock window.
+    *
+    * The lock is released after lockMs via setTimeout, regardless of whether
+    * the wrapped function threw. If the wrapped function returns a Promise,
+    * the lock is NOT held until the Promise settles — it is time-based only.
+    *
+    * During the lock window, calls return false.
+    *
+    * @param {Function} fn
+    * @param {number} [lockMs=500] - Lock duration in ms; non-finite falls back to 500.
+    * @returns {Function}
+    */
+    onceWrapper(fn, lockMs = 500) {
+        if (typeof fn !== 'function') {
+            throw new TypeError('onceWrapper expects a function.');
+        }
+
+        // Clamp to a non-negative finite number; fall back to 500 for invalid input.
+        const safeLockMs = Number.isFinite(Number(lockMs))
+            ? Math.max(0, Number(lockMs))
+            : 500;
+        let locked = false;
+
+        return function(...args) {
+            // Block re-entrant calls within the lock window.
+            if (locked) return false;
+            locked = true;
+            try {
+                return fn.apply(this, args);
+            } finally {
+                // Release the lock after safeLockMs (async, on next tick for 0).
+                setTimeout(() => { locked = false; }, safeLockMs);
+            }
+        };
+    }
+
+    /**
+    * Debounce a callback: it runs delay ms after the last invocation.
+    *
+    * @param {Function} callBack
+    * @param {number} [delay=100] - Delay in ms; non-finite falls back to 100.
+    * @param {boolean} [prevent=true] - Call e.preventDefault() on each invocation
+    *        when the event object provides it (useful for form submit buttons).
+    * @returns {Function}
+    */
+    deBounce(callBack, delay = 100, prevent = true) {
+        if (typeof callBack !== 'function') {
+            throw new TypeError('deBounce expects a function.');
+        }
+        const safeDelay = Number.isFinite(Number(delay)) ? Math.max(0, Number(delay)) : 100;
+        let timeout;
+
+        return function(e) {
+            // Optionally prevent default on every call (e.g. repeated submits).
+            if (prevent) {
+                if (e && typeof e.preventDefault === 'function') {
+                    e.preventDefault();
+                }
+            }
+
+            clearTimeout(timeout);
+
+            // Preserve `this` and full arguments for the eventual callback.
+            const context = this;
+            const args = arguments;
+
+            timeout = setTimeout(() => callBack.apply(context, args), safeDelay);
+        };
+    }
+
+
+    /**
+    * Smooth-scroll to an element, offset by `offset` px from the top.
+    * Callback fires when scrolling finishes (scrollend or position stabilized).
+    */
+    scrollTo(element, offset, callBack) {
         const targetElement = document.querySelector(element);
 
         let elementScrollTopValue = 0;
         if (targetElement) {
-            offset = (thisInstance.isValue(offset)) ? parseInt(offset) : 80;
-            elementScrollTopValue = Math.max(0, parseInt(targetElement.getBoundingClientRect().top) + window.pageYOffset - offset);
+            offset = this.isValue(offset) ? parseInt(offset, 10) : 80;
+            elementScrollTopValue = Math.max(0,
+                parseInt(targetElement.getBoundingClientRect().top, 10)
+                + window.pageYOffset - offset);
         }
 
         window.scrollTo({
@@ -4310,117 +4437,110 @@ class iwebyKit {
             behavior: 'smooth'
         });
 
-        setTimeout(function() {
-            if (Math.abs(window.pageYOffset - elementScrollTopValue) <= 1) {
-                if ((typeof callBack) === 'function') {
-                    callBack();
+        if (typeof callBack !== 'function') return;
+
+        let done = false;
+        const finish = () => {
+            if (done) return;
+            done = true;
+            callBack();
+        };
+
+        if ('onscrollend' in window) {
+            window.addEventListener('scrollend', finish, { once: true });
+            // Safety timeout in case scrollend never fires (no actual scroll).
+            setTimeout(finish, 1000);
+        } else {
+            const poll = () => {
+                if (Math.abs(window.pageYOffset - elementScrollTopValue) <= 1) {
+                    finish();
+                } else {
+                    setTimeout(poll, 50);
                 }
-            }
-        }, 100);
+            };
+            poll();
+            setTimeout(finish, 2000);
+        }
     }
 
     /**
-     * Builds the current URL with optional query parameters.
-     * @param {*} extra - Extra value.
-     */
+    * Build a URL from the current page (without query) plus an optional
+    * path segment. The hash fragment is preserved before any appended segment.
+    */
     getURL(extra) {
-        const thisInstance = this;
-        return (window.location.href.split('?')[0]).toString() + ((thisInstance.isValue(extra)) ? ('/' + extra) : '');
+        const url = new URL(window.location.href);
+        url.search = '';
+        if (this.isValue(extra)) {
+            const segment = String(extra).replace(/^\/+/, '');
+            url.pathname = url.pathname.replace(/\/+$/, '') + '/' + segment;
+        }
+        return url.toString();
     }
 
     /**
-     * Reads a query-string parameter from the current URL.
-     * @param {*} name - Name value.
-     */
+    * Get a decoded URL query parameter, or '' if missing.
+    */
     getURLParam(name) {
-        const thisInstance = this;
-
-        let param = '';
-        if (thisInstance.isValue(name)) {
-            let urlParams = window.location.search.substring(1).split('&');
-            for (let i = 0; i < parseInt(urlParams.length); i++) {
-                let currentParam = urlParams[i].split('=');
-                let currentParamIndex = currentParam[0];
-                let currentParamValue = currentParam[1];
-                if (thisInstance.isValue(currentParamIndex) && thisInstance.isValue(currentParamValue)) {
-                    if (thisInstance.isMatch(currentParamIndex, name)) {
-                        param = currentParamValue;
-                        break;
-                    }
-                }
-            }
-        }
-        return param;
+        if (!this.isValue(name)) return '';
+        const params = new URLSearchParams(window.location.search);
+        const value = params.get(String(name));
+        return value !== null ? value : '';
     }
 
     /**
-     * Returns a random integer within the inclusive range.
-     * @param {*} min - Min value.
-     * @param {*} max - Max value.
-     */
+    * Random integer in [min, max] inclusive.
+    * Non-numeric min/max fall back to 0/1; negative min is clamped to 0.
+    */
     randomNum(min, max) {
-        const thisInstance = this;
-
-        if (!thisInstance.isValue(min) || parseInt(min) < 0) {
-            min = 0;
-        }
-        if (!thisInstance.isValue(max) || parseInt(max) < 1) {
-            max = 1;
-        }
-        min = parseInt(min);
-        max = parseInt(max);
-        if (parseInt(min) > parseInt(max)) {
-            min = 0;
-            max = 1;
-        }
-        return parseInt(Math.random() * (max + 1 - min) + min);
+        let lo = Number(min);
+        let hi = Number(max);
+        if (!Number.isFinite(lo) || lo < 0) lo = 0;
+        if (!Number.isFinite(hi) || hi < 1) hi = 1;
+        lo = Math.floor(lo);
+        hi = Math.floor(hi);
+        if (lo > hi) { lo = 0; hi = 1; }
+        return Math.floor(Math.random() * (hi + 1 - lo) + lo);
     }
 
     /**
-     * Generates a random alphanumeric string.
-     * @param {*} length - Length value.
-     */
+    * Random alphanumeric string using Math.random (NOT cryptographically secure).
+    * @param {number} [length=8] - Integer length; non-numeric falls back to 8.
+    */
     randomString(length) {
-        const thisInstance = this;
-
-        const chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXTZabcdefghiklmnopqrstuvwxyz";
-        if (!thisInstance.isNumber(length)) {
-            length = 8;
-        }
+        const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+        let len = Number(length);
+        if (!Number.isFinite(len) || len < 0) len = 8;
+        len = Math.floor(len);
 
         let result = '';
-        for (let i = 0; i < length; i++) {
-            let rnum = Math.floor(Math.random() * chars.length);
-            result += chars.substring(rnum, rnum + 1);
+        for (let i = 0; i < len; i++) {
+            result += chars[Math.floor(Math.random() * chars.length)];
         }
         return result;
     }
 
     /**
-     * Generates a password containing uppercase, lowercase, and numeric characters.
-     * Requires Web Crypto and throws when a cryptographically secure random source
-     * is unavailable. Unlike randomString(), this method never falls back to Math.random.
-     * @param {number} length - Desired password length (minimum 3).
-     * @returns {string} Generated password.
-     */
+    * Generate a password with at least one uppercase, lowercase, and digit.
+    * Uses crypto.getRandomValues; throws if unavailable.
+    * Length is clamped to at least 3.
+    */
     randomPassword(length) {
-        const thisInstance = this;
-
         const uppercase = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
         const lowercase = 'abcdefghijklmnopqrstuvwxyz';
         const numbers = '0123456789';
 
-        if (!thisInstance.isNumber(length)) {
-            length = 8;
-        }
+        let len = Number(length);
+        if (!Number.isFinite(len)) len = 8;
+        len = Math.max(3, Math.floor(len));
 
-        length = Math.max(3, Math.floor(Number(length)) || 8);
         const allChars = uppercase + lowercase + numbers;
-        // Passwords are security-sensitive: fail closed if a cryptographically
-        // secure random source is unavailable instead of silently using Math.random.
+
+        // Fail closed if no cryptographically secure RNG is available.
         if (!window.crypto || typeof window.crypto.getRandomValues !== 'function') {
             throw new Error('Secure random generation is unavailable. Use HTTPS in a modern browser.');
         }
+
+        // Rejection sampling to avoid modulo bias.
         const secureIndex = (max) => {
             const range = 256 - (256 % max);
             const bytes = new Uint8Array(1);
@@ -4433,8 +4553,9 @@ class iwebyKit {
             lowercase[secureIndex(lowercase.length)],
             numbers[secureIndex(numbers.length)]
         ];
-        while (chars.length < length) chars.push(allChars[secureIndex(allChars.length)]);
+        while (chars.length < len) chars.push(allChars[secureIndex(allChars.length)]);
 
+        // Fisher–Yates shuffle.
         for (let i = chars.length - 1; i > 0; i--) {
             const j = secureIndex(i + 1);
             [chars[i], chars[j]] = [chars[j], chars[i]];
@@ -4443,176 +4564,139 @@ class iwebyKit {
     }
 
     /**
-     * Applies best-effort legacy text cleanup to input/textarea values.
-     *
-     * IMPORTANT: regular-expression cleanup cannot reliably sanitize HTML or
-     * prevent XSS. This helper is not a security boundary. Escape output for its
-     * destination context and sanitize rich HTML with a dedicated sanitizer.
-     * @param {boolean} ignore_script_iframe - Skip the script/iframe patterns.
-     */
+    * Remove common malicious patterns from text inputs.
+    *
+    * WARNING: This is a client-side UX aid, NOT a security boundary.
+    * Always validate and escape on the server. The filter is incomplete
+    * (e.g. unclosed <script> tags are not removed).
+    */
     filterMaliciousCode(ignore_script_iframe = false) {
-        const thisInstance = this;
-        thisInstance.maliciousInputFilterIgnoreScriptIframe = Boolean(ignore_script_iframe);
-        if (thisInstance.maliciousInputFilterBound) return;
-        thisInstance.maliciousInputFilterBound = true;
+        this.maliciousInputFilterIgnoreScriptIframe = Boolean(ignore_script_iframe);
+        if (this.maliciousInputFilterBound) return;
+        this.maliciousInputFilterBound = true;
 
-        const buildDangerousPatterns = () => {
+        // Cache patterns per flag value to avoid rebuilding on every input.
+        let cachedPatterns = null;
+        let cachedFlag = null;
+        const getPatterns = () => {
+            if (cachedPatterns && cachedFlag === this.maliciousInputFilterIgnoreScriptIframe) {
+                return cachedPatterns;
+            }
             const patterns = [
                 /<script\b[^>]*>[\s\S]*?<\/script>/gi,
                 /<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi,
                 /<(input|textarea|select|form)\b[^>]*>[\s\S]*?<\/?(input|textarea|select|form)\b[^>]*>/gi,
-                /\b((javascript|vbscript|wscript|jscript|vbs)\s*:\s*["\']?\s*\w+\s*\([^)]*\)\s*[,;]?["\']?)/gi,
+                /\b((javascript|vbscript|wscript|jscript|vbs)\s*:\s*["']?\s*\w+\s*\([^)]*\)\s*[,;]?["']?)/gi,
                 /\b((document|(document\.)?window)\.(location|on\w*))/gi,
                 /\b(expression\s*\([^)]*\)\s*[,;]?)/gi,
                 /\b(Redirect\s+30\d)/gi,
-                /\b(on\w+\s*=\s*["\']?\s*\w+\s*\(.*\)\s*[,;]?["\']?)/gi
+                /\b(on\w+\s*=\s*["']?\s*\w+\s*\(.*\)\s*[,;]?["']?)/gi
             ];
-            return thisInstance.maliciousInputFilterIgnoreScriptIframe ? patterns.slice(2) : patterns;
+            cachedFlag = this.maliciousInputFilterIgnoreScriptIframe;
+            cachedPatterns = cachedFlag ? patterns.slice(2) : patterns;
+            return cachedPatterns;
         };
 
         const filterInputValue = (value) => {
             let filtered = String(value);
-            buildDangerousPatterns().forEach((pattern) => {
+            getPatterns().forEach((pattern) => {
                 filtered = filtered.replace(pattern, '');
             });
             return filtered;
         };
 
+        // Re-entrancy guard: prevents dispatch loop when we re-dispatch 'input'.
+        let filtering = false;
+
         document.addEventListener('input', function(event) {
+            if (filtering) return;
             const target = event.target;
             if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return;
 
             const original = target.value;
             const filtered = filterInputValue(original);
             if (filtered !== original) {
+                filtering = true;
                 target.value = filtered;
                 target.dispatchEvent(new Event('input', { bubbles: true }));
+                filtering = false;
             }
         });
     }
 
-    /**
-     * Writes the library copyright and license notice to the console.
-     * @returns {void}
-     */
+    /* Copyright */
     copyright() {
         const startYear = 2023;
         const currentYear = new Date().getFullYear();
-        const yearText = (startYear === currentYear) ? `${currentYear}` : `${startYear}–${currentYear}`;
+        const yearText = (startYear === currentYear)
+            ? `${currentYear}`
+            : `${startYear}–${currentYear}`;
         const author = 'KaiyunChan';
         const text = [
             'iWeby Kit - to easily build web applications with the most commonly used features already included.',
-            'Copyright © ' + yearText+ ' ' + author,
-            'License: Personal/educational use only. Modifications and commercial use require permission.',
+            'Copyright © ' + yearText + ' ' + author,
+            'License: Personal/educational use only. Modifications and commercial use require permission.'
         ];
         console.log(`%c${text.join('\n')}`, 'color: #525896; font-weight: bold;');
     }
 }
 
 /**
- * Legacy MD5 digest implementation kept only for compatibility with existing
- * identifiers and server integrations. Never use this class for password
- * hashing, message authentication, digital signatures, or encryption.
+ * Pure-JS MD5 implementation (Joseph Myers style).
+ *
+ * WARNING: MD5 is cryptographically broken (collision attacks). Do NOT use
+ * for password hashing or signatures. Acceptable for checksums / cache keys.
+ *
+ * Input is encoded as UTF-8 before hashing, so non-ASCII text (e.g. Chinese,
+ * emoji) produces standard MD5 digests.
  */
 class iMD5 {
-    /**
-     * Creates a new instance and initializes its internal state.
-     */
     constructor() {
-
+        // Hex digit lookup table (lowercase).
         this.hexChr = '0123456789abcdef'.split('');
     }
 
-    /**
-     * Adds two 32-bit values using the MD5 arithmetic rules.
-     * @param {*} a - A value.
-     * @param {*} b - B value.
-     */
+    /** Add two 32-bit integers modulo 2^32 (result is signed 32-bit). */
     add32(a, b) {
         return (a + b) & 0xFFFFFFFF;
     }
 
-    /**
-     * Executes a common MD5 round operation.
-     * @param {*} q - Q value.
-     * @param {*} a - A value.
-     * @param {*} b - B value.
-     * @param {*} x - X value.
-     * @param {*} s - S value.
-     * @param {*} t - T value.
-     */
+    /** Core MD5 mixing step: rotate-left and add. */
     cmn(q, a, b, x, s, t) {
-        return this.add32(
-            (this.add32(this.add32(a, q), this.add32(x, t)) << s) |
-            (this.add32(this.add32(a, q), this.add32(x, t)) >>> (32 - s)),
-            b
-        );
+        // Compute the shared sub-expression once.
+        const sum = this.add32(this.add32(a, q), this.add32(x, t));
+        return this.add32((sum << s) | (sum >>> (32 - s)), b);
     }
 
-    /**
-     * Executes the MD5 F round operation.
-     * @param {*} a - A value.
-     * @param {*} b - B value.
-     * @param {*} c - C value.
-     * @param {*} d - D value.
-     * @param {*} x - X value.
-     * @param {*} s - S value.
-     * @param {*} t - T value.
-     */
+    /** Round 1 auxiliary function: F(b,c,d) = (b & c) | (~b & d). */
     ff(a, b, c, d, x, s, t) {
         return this.cmn((b & c) | ((~b) & d), a, b, x, s, t);
     }
 
-    /**
-     * Executes the MD5 G round operation.
-     * @param {*} a - A value.
-     * @param {*} b - B value.
-     * @param {*} c - C value.
-     * @param {*} d - D value.
-     * @param {*} x - X value.
-     * @param {*} s - S value.
-     * @param {*} t - T value.
-     */
+    /** Round 2 auxiliary function: G(b,c,d) = (b & d) | (c & ~d). */
     gg(a, b, c, d, x, s, t) {
         return this.cmn((b & d) | (c & (~d)), a, b, x, s, t);
     }
 
-    /**
-     * Executes the MD5 H round operation.
-     * @param {*} a - A value.
-     * @param {*} b - B value.
-     * @param {*} c - C value.
-     * @param {*} d - D value.
-     * @param {*} x - X value.
-     * @param {*} s - S value.
-     * @param {*} t - T value.
-     */
+    /** Round 3 auxiliary function: H(b,c,d) = b ^ c ^ d. */
     hh(a, b, c, d, x, s, t) {
         return this.cmn(b ^ c ^ d, a, b, x, s, t);
     }
 
-    /**
-     * Executes the MD5 I round operation.
-     * @param {*} a - A value.
-     * @param {*} b - B value.
-     * @param {*} c - C value.
-     * @param {*} d - D value.
-     * @param {*} x - X value.
-     * @param {*} s - S value.
-     * @param {*} t - T value.
-     */
+    /** Round 4 auxiliary function: I(b,c,d) = c ^ (b | ~d). */
     ii(a, b, c, d, x, s, t) {
         return this.cmn(c ^ (b | (~d)), a, b, x, s, t);
     }
 
     /**
-     * Processes one 512-bit block in the MD5 state.
-     * @param {*} x - X value.
-     * @param {*} k - K value.
-     */
+    * Process one 512-bit block (16 little-endian 32-bit words) into state.
+    * @param {number[]} x - State array [a, b, c, d] (mutated in place).
+    * @param {number[]} k - 16 32-bit words of the block.
+    */
     md5cycle(x, k) {
         let a = x[0], b = x[1], c = x[2], d = x[3];
 
+        // Round 1
         a = this.ff(a, b, c, d, k[0], 7, -680876936);
         d = this.ff(d, a, b, c, k[1], 12, -389564586);
         c = this.ff(c, d, a, b, k[2], 17, 606105819);
@@ -4630,6 +4714,7 @@ class iMD5 {
         c = this.ff(c, d, a, b, k[14], 17, -1502002290);
         b = this.ff(b, c, d, a, k[15], 22, 1236535329);
 
+        // Round 2
         a = this.gg(a, b, c, d, k[1], 5, -165796510);
         d = this.gg(d, a, b, c, k[6], 9, -1069501632);
         c = this.gg(c, d, a, b, k[11], 14, 643717713);
@@ -4647,6 +4732,7 @@ class iMD5 {
         c = this.gg(c, d, a, b, k[7], 14, 1735328473);
         b = this.gg(b, c, d, a, k[12], 20, -1926607734);
 
+        // Round 3
         a = this.hh(a, b, c, d, k[5], 4, -378558);
         d = this.hh(d, a, b, c, k[8], 11, -2022574463);
         c = this.hh(c, d, a, b, k[11], 16, 1839030562);
@@ -4664,6 +4750,7 @@ class iMD5 {
         c = this.hh(c, d, a, b, k[15], 16, 530742520);
         b = this.hh(b, c, d, a, k[2], 23, -995338651);
 
+        // Round 4
         a = this.ii(a, b, c, d, k[0], 6, -198630844);
         d = this.ii(d, a, b, c, k[7], 10, 1126891415);
         c = this.ii(c, d, a, b, k[14], 15, -1416354905);
@@ -4688,33 +4775,39 @@ class iMD5 {
     }
 
     /**
-     * Computes the MD5 state for a complete input string.
-     * @param {*} s - S value.
-     */
+    * Hash a UTF-16 string and return the internal state array.
+    * NOTE: input is encoded as UTF-8 bytes first so non-ASCII works.
+    */
     md51(s) {
-        let n = s.length;
+        // Encode the string as UTF-8 bytes (standard MD5 operates on bytes).
+        const bytes = new TextEncoder().encode(String(s));
+        const n = bytes.length;
 
         let state = [1732584193, -271733879, -1732584194, 271733878];
         let i;
 
-        for (i = 64; i <= s.length; i += 64) {
-            this.md5cycle(state, this.md5blk(s.substring(i - 64, i)));
+        // Process full 64-byte blocks.
+        for (i = 64; i <= n; i += 64) {
+            this.md5cycle(state, this.md5blk(bytes.subarray(i - 64, i)));
         }
 
-        s = s.substring(i - 64);
-
-        let tail = new Array(16).fill(0);
-        for (i = 0; i < s.length; i++) {
-            tail[i >> 2] |= s.charCodeAt(i) << ((i % 4) << 3);
+        // Remaining bytes (< 64).
+        const tail = new Array(16).fill(0);
+        const rem = bytes.subarray(i - 64);
+        for (let j = 0; j < rem.length; j++) {
+            tail[j >> 2] |= rem[j] << ((j % 4) << 3);
         }
 
-        tail[i >> 2] |= 0x80 << ((i % 4) << 3);
+        // Append 0x80 padding bit.
+        tail[rem.length >> 2] |= 0x80 << ((rem.length % 4) << 3);
 
-        if (i > 55) {
+        // If remaining length > 55, process this block and start a new one.
+        if (rem.length > 55) {
             this.md5cycle(state, tail);
-            tail = new Array(16).fill(0);
+            tail.fill(0);
         }
 
+        // Append original message length in bits (low 32 bits).
         tail[14] = n * 8;
 
         this.md5cycle(state, tail);
@@ -4723,39 +4816,33 @@ class iMD5 {
     }
 
     /**
-     * Converts a 64-byte string block into MD5 words.
-     * @param {*} s - S value.
-     */
+    * Convert a 64-byte block into 16 little-endian 32-bit words.
+    * @param {Uint8Array} s - 64-byte block.
+    * @returns {number[]}
+    */
     md5blk(s) {
-        let md5blks = [];
+        const md5blks = [];
         for (let i = 0; i < 64; i += 4) {
             md5blks[i >> 2] =
-                s.charCodeAt(i) +
-                (s.charCodeAt(i + 1) << 8) +
-                (s.charCodeAt(i + 2) << 16) +
-                (s.charCodeAt(i + 3) << 24);
+                s[i] +
+                (s[i + 1] << 8) +
+                (s[i + 2] << 16) +
+                (s[i + 3] << 24);
         }
         return md5blks;
     }
 
-    /**
-     * Converts a 32-bit word into hexadecimal text.
-     * @param {*} n - N value.
-     */
+    /** Convert a 32-bit word to an 8-char lowercase hex string (LE order). */
     rhex(n) {
         let s = '';
         for (let j = 0; j < 4; j++) {
-
             s += this.hexChr[(n >> (j * 8 + 4)) & 0x0F] +
                  this.hexChr[(n >> (j * 8)) & 0x0F];
         }
         return s;
     }
 
-    /**
-     * Converts an MD5 state array into a hexadecimal digest.
-     * @param {*} x - X value.
-     */
+    /** Convert a state array of 32-bit words to a hex string. */
     hex(x) {
         for (let i = 0; i < x.length; i++) {
             x[i] = this.rhex(x[i]);
@@ -4764,75 +4851,95 @@ class iMD5 {
     }
 
     /**
-     * Returns the MD5 digest of the supplied string.
-     * @param {*} s - S value.
-     */
+    * Compute the MD5 hex digest of a value (coerced to string).
+    * @param {*} s
+    * @returns {string} 32-char lowercase hex
+    */
     hash(s) {
         return this.hex(this.md51(s));
     }
 }
 
-/**
- * Date input enhancement. It reads optional data-min, data-max,
- * data-disabled-date, and data-disabled-week attributes from each input.
- * The selected value is written back in the configured dateFormat.
- */
-class iDatePicker {
 
-    /**
-     * Creates a new instance and initializes its internal state.
-     * @param {*} lang - Lang value.
-     * @param {*} dateFormat - DateFormat value.
-     */
+/**
+* Lightweight date picker.
+*
+* Usage:
+*   const picker = new iDatePicker('en', 'YYYY-MM-DD');
+*   picker.render('input.date');
+*
+* Supported dateFormat values: 'YYYY-MM-DD', 'DD/MM/YYYY', 'MM/DD/YYYY'.
+* Per-input options via data attributes:
+*   data-min="2024-01-01"
+*   data-max="2024-12-31"
+*   data-disabled-date="2024-03-15,2024-*-01"
+*   data-disabled-week="0,6"   (0 = Sunday)
+*/
+class iDatePicker {
     constructor(lang = 'en', dateFormat = 'YYYY-MM-DD') {
         this.lang = lang;
         this.dateFormat = dateFormat;
-        this.calendarElement;
+
+        // Explicit state initialization (previously bare expressions).
+        this.calendarElement = null;
         this.currentDate = new Date();
-        this.selectedDate;
-        this.minDate;
-        this.maxDate;
-        this.activeInputElement;
+        this.selectedDate = null;
+        this.minDate = null;
+        this.maxDate = null;
+        this.activeInputElement = null;
         this.disabledDates = [];
         this.disabledWeekdays = [];
 
-        document.addEventListener('click', (e) => {
-            const target = e.target instanceof Element ? e.target : e.target && e.target.parentElement;
-            if (!target) return;
-            if (this.calendarElement &&
-                !target.closest('input.idatepicker') &&
-                !target.closest('div.idatepicker-calendar') &&
-                target.id !== 'idatepicker-prev-month' &&
-                target.id !== 'idatepicker-next-month') {
-                this.hideCalendar();
-            }
-            else if (target.closest('input.idatepicker')) {
-                this.onFocusInput(target.closest('input.idatepicker'));
-            }
-        });
-    }
+        // Bind the global click handler once per class (not per instance),
+        // and dispatch to the currently active picker instance.
+        if (!iDatePicker._clickBound) {
+            iDatePicker._clickBound = true;
+            document.addEventListener('click', (e) => {
+                const target = e.target instanceof Element
+                    ? e.target
+                    : (e.target && e.target.parentElement);
+                if (!target) return;
 
-    /**
-     * Renders the component into the provided elements.
-     * @param {*} elements - Elements value.
-     * @returns {void}
-     */
-    render(elements) {
-        const inputElements = document.querySelectorAll(elements);
-        if (inputElements) {
-            inputElements.forEach((inputElement) => {
-                if (!inputElement.classList.contains('idatepicker')) {
-                    inputElement.type = 'text';
-                    inputElement.classList.add('idatepicker');
+                const inst = iDatePicker._activeInstance;
+                if (!inst || !inst.calendarElement) return;
+
+                const insideInput = target.closest('input.idatepicker');
+                const insideCalendar = target.closest('div.idatepicker-calendar');
+                const isNavButton = target.id === 'idatepicker-prev-month'
+                    || target.id === 'idatepicker-next-month';
+
+                if (!insideInput && !insideCalendar && !isNavButton) {
+                    inst.hideCalendar();
+                } else if (insideInput && inst.activeInputElement !== insideInput) {
+                    inst.onFocusInput(insideInput);
                 }
             });
         }
     }
 
     /**
-     * Handles focus on the associated input element.
-     * @param {*} inputElement - InputElement value.
-     */
+    * Mark matching inputs as date-picker inputs and bind focus handling.
+    * @param {string} elements - CSS selector for input elements.
+    */
+    render(elements) {
+        const inputElements = document.querySelectorAll(elements);
+        inputElements.forEach((inputElement) => {
+            if (!inputElement.classList.contains('idatepicker')) {
+                inputElement.type = 'text';
+                inputElement.classList.add('idatepicker');
+            }
+            // Bind focus once per input (guard via dataset flag).
+            if (!inputElement.dataset.idatepickerBound) {
+                inputElement.dataset.idatepickerBound = '1';
+                inputElement.addEventListener('focus', () => this.onFocusInput(inputElement));
+            }
+        });
+    }
+
+    /**
+    * Initialize picker state from an input and open the calendar.
+    * @param {HTMLInputElement} inputElement
+    */
     onFocusInput(inputElement) {
         let inputValue = inputElement.value;
 
@@ -4843,42 +4950,45 @@ class iDatePicker {
         this.currentDate = this.parseDate(inputValue);
         this.selectedDate = new Date(this.currentDate);
 
+        // data-min: validate via isValidDateFormat (already checks format + real date).
         const minAttr = inputElement.getAttribute('data-min');
         this.minDate = minAttr ? minAttr.trim() : null;
         if (this.minDate && !this.isValidDateFormat(this.minDate)) {
             console.warn('iDatePicker: Ignoring invalid data-min value:', this.minDate);
             this.minDate = null;
-        } else if (this.minDate && !this.isRealDateString(this.minDate)) {
-            console.warn('iDatePicker: Ignoring impossible data-min date:', this.minDate);
-            this.minDate = null;
         }
 
+        // data-max: same.
         const maxAttr = inputElement.getAttribute('data-max');
         this.maxDate = maxAttr ? maxAttr.trim() : null;
         if (this.maxDate && !this.isValidDateFormat(this.maxDate)) {
             console.warn('iDatePicker: Ignoring invalid data-max value:', this.maxDate);
             this.maxDate = null;
-        } else if (this.maxDate && !this.isRealDateString(this.maxDate)) {
-            console.warn('iDatePicker: Ignoring impossible data-max date:', this.maxDate);
-            this.maxDate = null;
         }
 
         const disabledDatesAttr = inputElement.getAttribute('data-disabled-date');
-        this.disabledDates = disabledDatesAttr ? disabledDatesAttr.split(',').map(d => d.trim()) : [];
+        this.disabledDates = disabledDatesAttr
+            ? disabledDatesAttr.split(',').map(d => d.trim()).filter(Boolean)
+            : [];
 
         const disabledWeekdaysAttr = inputElement.getAttribute('data-disabled-week');
-        this.disabledWeekdays = disabledWeekdaysAttr ? disabledWeekdaysAttr.split(',').map(d => parseInt(d.trim())) : [];
+        this.disabledWeekdays = disabledWeekdaysAttr
+            ? disabledWeekdaysAttr
+                .split(',')
+                .map(d => parseInt(d.trim(), 10))
+                .filter(n => Number.isFinite(n))
+            : [];
 
         this.activeInputElement = inputElement;
+        iDatePicker._activeInstance = this;
         this.showCalendar(inputElement);
     }
 
     /**
-     * Opens the date calendar for an input element.
-     * @param {*} inputElement - InputElement value.
-     */
+    * Render and position the calendar near the input.
+    * @param {HTMLInputElement} inputElement
+    */
     showCalendar(inputElement) {
-
         if (this.calendarElement) {
             this.calendarElement.remove();
         }
@@ -4904,10 +5014,6 @@ class iDatePicker {
         this.buildCalendar();
     }
 
-    /**
-     * Closes the date calendar.
-     * @returns {void}
-     */
     hideCalendar() {
         if (this.calendarElement) {
             this.calendarElement.remove();
@@ -4915,9 +5021,6 @@ class iDatePicker {
         }
     }
 
-    /**
-     * Builds the calendar view for the active month.
-     */
     buildCalendar() {
         const currentYear = this.currentDate.getFullYear();
         const currentMonth = this.currentDate.getMonth();
@@ -4930,10 +5033,6 @@ class iDatePicker {
         this.calendarElement.appendChild(table);
     }
 
-    /**
-     * Creates the calendar header and navigation controls.
-     * @returns {void}
-     */
     createHeader() {
         const headerDiv = this.createElement('div', {
             display: 'flex',
@@ -4947,7 +5046,10 @@ class iDatePicker {
             fontSize: '15px',
             fontWeight: 'bold'
         });
-        monthYearSpan.textContent = this.currentDate.toLocaleString(this.lang === 'en' ? 'en' : 'zh', {
+
+        // Normalize locale: 'en' -> 'en', everything else -> 'zh'.
+        const locale = (this.lang === 'en') ? 'en' : 'zh';
+        monthYearSpan.textContent = this.currentDate.toLocaleString(locale, {
             month: 'short'
         }) + ' / ' + this.currentDate.getFullYear();
 
@@ -4960,12 +5062,6 @@ class iDatePicker {
         return headerDiv;
     }
 
-    /**
-     * Creates a calendar button and attaches its action.
-     * @param {*} text - Text value.
-     * @param {*} id - Id value.
-     * @param {*} onClick - OnClick value.
-     */
     createButton(text, id, onClick) {
         const button = this.createElement('button', {
             position: 'relative',
@@ -4989,10 +5085,6 @@ class iDatePicker {
         return button;
     }
 
-    /**
-     * Moves the calendar by the specified month offset.
-     * @param {*} delta - Delta value.
-     */
     changeMonth(delta) {
         // Move from the first day to avoid month overflow for dates like Jan 31.
         this.currentDate.setDate(1);
@@ -5000,11 +5092,6 @@ class iDatePicker {
         this.buildCalendar();
     }
 
-    /**
-     * Creates the calendar grid for the specified month.
-     * @param {*} year - Year value.
-     * @param {*} month - Month value.
-     */
     createCalendarTable(year, month) {
         const table = this.createElement('table', {
             width: '100%',
@@ -5018,14 +5105,12 @@ class iDatePicker {
         return table;
     }
 
-    /**
-     * Creates the calendar weekday header.
-     * @returns {void}
-     */
     createTableHeader() {
         const thead = document.createElement('thead');
         const headerRow = document.createElement('tr');
-        const days = (this.lang === 'en') ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] : ['日', '一', '二', '三', '四', '五', '六'];
+        const days = (this.lang === 'en')
+            ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+            : ['日', '一', '二', '三', '四', '五', '六'];
 
         days.forEach((day) => {
             const th = this.createElement('th', {
@@ -5045,19 +5130,16 @@ class iDatePicker {
         return thead;
     }
 
-    /**
-     * Creates the calendar day cells.
-     * @param {*} year - Year value.
-     * @param {*} month - Month value.
-     */
     createTableBody(year, month) {
         const tbody = document.createElement('tbody');
         const firstDayOfMonth = new Date(year, month, 1).getDay();
         const daysInMonth = new Date(year, month + 1, 0).getDate();
-
         const prevMonthDays = new Date(year, month, 0).getDate();
-        let startDay = prevMonthDays - firstDayOfMonth + 1;
 
+        // Precompute selected date string once (avoid per-cell formatDate calls).
+        const selectedStr = this.selectedDate ? this.formatDate(this.selectedDate) : null;
+
+        let startDay = prevMonthDays - firstDayOfMonth + 1;
         let day = 1;
         let nextMonthDay = 1;
 
@@ -5068,19 +5150,17 @@ class iDatePicker {
                 let td;
 
                 if (rowIndex === 0 && colIndex < firstDayOfMonth) {
-
+                    // Leading days from previous month.
                     const dateObj = this.formatDate(new Date(year, month - 1, startDay++));
-                    td = this.createDateCell(startDay - 1, dateObj, true);
-                }
-                else if (day > daysInMonth) {
-
+                    td = this.createDateCell(startDay - 1, dateObj, true, selectedStr);
+                } else if (day > daysInMonth) {
+                    // Trailing days from next month.
                     const dateObj = this.formatDate(new Date(year, month + 1, nextMonthDay));
-                    td = this.createDateCell(nextMonthDay++, dateObj, true);
-                }
-                else {
-
+                    td = this.createDateCell(nextMonthDay++, dateObj, true, selectedStr);
+                } else {
+                    // Current month day.
                     const dateObj = this.formatDate(new Date(year, month, day));
-                    td = this.createDateCell(day++, dateObj, false);
+                    td = this.createDateCell(day++, dateObj, false, selectedStr);
                 }
 
                 row.appendChild(td);
@@ -5093,34 +5173,38 @@ class iDatePicker {
     }
 
     /**
-     * Creates one date cell and applies its state.
-     * @param {*} day - Day value.
-     * @param {*} dateObj - DateObj value.
-     * @param {*} isOtherMonth - IsOtherMonth value.
-     */
-    createDateCell(day, dateObj, isOtherMonth) {
+    * Build one date cell.
+    * @param {number} day - Display day number.
+    * @param {string} dateObj - Formatted date string for this cell.
+    * @param {boolean} isOtherMonth - True for leading/trailing month days.
+    * @param {string|null} selectedStr - Precomputed selected date string.
+    */
+    createDateCell(day, dateObj, isOtherMonth, selectedStr) {
         let canSelect = true;
         let isHoliday = false;
         const dateObjParsed = this.parseDate(dateObj);
-
         const candidateTimestamp = dateObjParsed.getTime();
-        // data-min/data-max are normalized once in onFocusInput(), avoiding repeated
-        // validation and console warnings for each of the 42 calendar cells.
+
+        // Range checks against normalized min/max.
         if (this.minDate !== null) {
             const minTimestamp = this.parseDate(this.minDate).getTime();
-            if (Number.isFinite(minTimestamp) && candidateTimestamp < minTimestamp) canSelect = false;
+            if (Number.isFinite(minTimestamp) && candidateTimestamp < minTimestamp) {
+                canSelect = false;
+            }
         }
         if (this.maxDate !== null) {
             const maxTimestamp = this.parseDate(this.maxDate).getTime();
-            if (Number.isFinite(maxTimestamp) && candidateTimestamp > maxTimestamp) canSelect = false;
+            if (Number.isFinite(maxTimestamp) && candidateTimestamp > maxTimestamp) {
+                canSelect = false;
+            }
         }
 
+        // Disabled dates (exact match or wildcard pattern using '*').
         if (this.disabledDates.length > 0) {
             const dateStr = this.formatDate(dateObjParsed);
             if (this.disabledDates.some(disabledDate => {
                 if (disabledDate.includes('*')) {
-                    // Treat `*` as a wildcard, but escape every other regex
-                    // metacharacter because this value comes from a DOM attribute.
+                    // Escape regex metacharacters; '*' becomes one-or-more digits.
                     const pattern = disabledDate
                         .split('*')
                         .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
@@ -5135,6 +5219,7 @@ class iDatePicker {
             }
         }
 
+        // Disabled weekdays.
         if (this.disabledWeekdays.length > 0) {
             const weekday = dateObjParsed.getDay();
             if (this.disabledWeekdays.includes(weekday)) {
@@ -5143,31 +5228,33 @@ class iDatePicker {
             }
         }
 
+        const isSelected = selectedStr !== null && dateObj === selectedStr;
+
         const td = this.createElement('td', {
-            backgroundColor: (isHoliday ? '#f6f6f6' : this.selectedDate && dateObj === this.formatDate(this.selectedDate) ? '#1da1f2' : ''),
+            backgroundColor: isHoliday ? '#f6f6f6' : (isSelected ? '#1da1f2' : ''),
             width: '36px',
             height: '28px',
             fontSize: '12px',
-            color: ((!canSelect || isOtherMonth)  ? (isHoliday ? '#f93a37' : '#aaa') : (this.selectedDate && dateObj === this.formatDate(this.selectedDate) ? '#fff' : '')),
+            color: (!canSelect || isOtherMonth)
+                ? (isHoliday ? '#f93a37' : '#aaa')
+                : (isSelected ? '#fff' : ''),
             padding: '4px',
             border: '2px solid #e6e6e6',
             boxSizing: 'border-box',
             textAlign: 'center',
-            cursor: 'pointer'
+            cursor: canSelect ? 'pointer' : 'not-allowed'
         });
+
+        // dataset.date stores the formatted date string (not a Date object).
         td.dataset.date = dateObj;
         td.textContent = day;
 
-        if(canSelect) {
+        if (canSelect) {
             td.addEventListener('click', () => this.onDateSelect(dateObj));
         }
         return td;
     }
 
-    /**
-     * Applies a selected date to the active input.
-     * @param {*} dateObj - DateObj value.
-     */
     onDateSelect(dateObj) {
         const selectedDate = this.parseDate(dateObj);
         if (this.activeInputElement && Number.isFinite(selectedDate.getTime())) {
@@ -5176,17 +5263,11 @@ class iDatePicker {
                 bubbles: true
             }));
             this.selectedDate = selectedDate;
-            this.buildCalendar();
+            // Calendar is hidden immediately, so no need to rebuild it.
             this.hideCalendar();
         }
     }
 
-    /**
-     * Creates a DOM element with the requested styles and class.
-     * @param {*} tag - Tag value.
-     * @param {*} styles - Styles value.
-     * @param {*} className - ClassName value.
-     */
     createElement(tag, styles = {}, className) {
         const el = document.createElement(tag);
         if (className) el.className = className;
@@ -5195,10 +5276,8 @@ class iDatePicker {
     }
 
     /**
-     * Checks both the configured date layout and the actual calendar date.
-     * Shape-only checks are insufficient because JavaScript normalizes dates
-     * such as 2025-02-31 into a different month.
-     */
+    * Check whether a string matches the configured dateFormat and is a real date.
+    */
     isValidDateFormat(dateString) {
         if (typeof dateString !== 'string') return false;
         const format = String(this.dateFormat || 'YYYY-MM-DD').toUpperCase();
@@ -5208,9 +5287,10 @@ class iDatePicker {
     }
 
     /**
-     * Local helper used by the date picker (kept independent of iwebyKit).
-     * It validates the date components without timezone-dependent parsing.
-     */
+    * Validate a date string against an explicit order pattern.
+    * @param {*} value
+    * @param {'Y-m-d'|'d/m/Y'|'m/d/Y'} order
+    */
     isRealDateString(value, order) {
         const patterns = {
             'Y-m-d': /^(\d{4})-(\d{2})-(\d{2})$/,
@@ -5219,25 +5299,33 @@ class iDatePicker {
         };
         const match = String(value).match(patterns[order]);
         if (!match) return false;
+
         const parts = order === 'Y-m-d'
             ? { year: +match[1], month: +match[2], day: +match[3] }
             : order === 'd/m/Y'
                 ? { day: +match[1], month: +match[2], year: +match[3] }
                 : { month: +match[1], day: +match[2], year: +match[3] };
+
+        // setFullYear avoids the 1900 offset applied by the Date constructor
+        // for years 0-99.
         const date = new Date(0);
         date.setHours(0, 0, 0, 0);
         date.setFullYear(parts.year, parts.month - 1, parts.day);
-        return parts.year >= 1 && date.getFullYear() === parts.year &&
-            date.getMonth() === parts.month - 1 && date.getDate() === parts.day;
+
+        return parts.year >= 1
+            && date.getFullYear() === parts.year
+            && date.getMonth() === parts.month - 1
+            && date.getDate() === parts.day;
     }
 
     /**
-     * Parses a date string into a Date instance.
-     * @param {*} dateString - DateString value.
-     */
+    * Parse a date string according to the configured dateFormat.
+    * Returns Invalid Date for malformed input.
+    */
     parseDate(dateString) {
         const format = String(this.dateFormat || 'YYYY-MM-DD').toUpperCase();
         let year, month, day;
+
         if (format === 'DD/MM/YYYY') {
             [day, month, year] = String(dateString).split('/').map(Number);
         } else if (format === 'MM/DD/YYYY') {
@@ -5245,6 +5333,7 @@ class iDatePicker {
         } else {
             [year, month, day] = String(dateString).split('-').map(Number);
         }
+
         const parsed = new Date(0);
         parsed.setHours(0, 0, 0, 0);
         parsed.setFullYear(year, month - 1, day);
@@ -5252,9 +5341,8 @@ class iDatePicker {
     }
 
     /**
-     * Formats a Date instance for the date-picker input.
-     * @param {*} date - Date value.
-     */
+    * Format a Date according to the configured dateFormat.
+    */
     formatDate(date) {
         const year = date.getFullYear();
         const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -5267,64 +5355,88 @@ class iDatePicker {
     }
 }
 
+// Class-level shared state for the single global click listener.
+iDatePicker._clickBound = false;
+iDatePicker._activeInstance = null;
+
+
 /**
- * Time input enhancement. Supported attributes include data-start (HHMM),
- * data-end (HHMM), data-interval (minutes), and data-disabled-range
- * (comma-separated HH:MM-HH:MM ranges).
+ * Lightweight time picker.
+ *
+ * Usage:
+ *   const picker = new iTimePicker();
+ *   picker.render('input.time');
+ *
+ * Per-input data attributes:
+ *   data-start="600"           - Start time as HHMM number (600 = 06:00).
+ *   data-end="2200"            - End time as HHMM number (2200 = 22:00).
+ *   data-interval="5"          - Step in minutes (1-60, default 5).
+ *   data-disabled-range="09:00-12:00,13:00-14:00"
+ *                              - Disabled ranges [start, end), comma-separated.
  */
 class iTimePicker {
-    /**
-     * Creates a new instance and initializes its internal state.
-     */
     constructor() {
         this.activeInput = null;
         this.disabledTimeRanges = [];
         this.pickerElement = null;
 
-        document.addEventListener('click', (e) => {
-            const target = e.target instanceof Element ? e.target : e.target && e.target.parentElement;
-            if (!target) return;
-            if (!target.closest('input.itimepicker') &&
-                !target.closest('div.time-picker-list')) {
-                this.hidePicker();
-            }
-            else if (target.closest('input.itimepicker')) {
-                const input = target.closest('input.itimepicker');
-                this.showTimePicker(input);
-                this.formatInputTime(input);
-            }
-        });
-    }
+        // Bind the global click handler once per class (not per instance),
+        // and dispatch to the currently active picker instance.
+        if (!iTimePicker._clickBound) {
+            iTimePicker._clickBound = true;
+            document.addEventListener('click', (e) => {
+                const target = e.target instanceof Element
+                    ? e.target
+                    : (e.target && e.target.parentElement);
+                if (!target) return;
 
-    /**
-     * Renders the component into the provided elements.
-     * @param {*} elements - Elements value.
-     * @returns {void}
-     */
-    render(elements) {
-        const inputElements = document.querySelectorAll(elements);
-        if (inputElements) {
-            inputElements.forEach((inputElement) => {
-                if (!inputElement.classList.contains('itimepicker')) {
-                    inputElement.type = 'text';
-                    inputElement.classList.add('itimepicker');
-                    inputElement.placeholder = 'HH:MM';
+                const inst = iTimePicker._activeInstance;
+                if (!inst) return;
+
+                // Clicking inside the input or the picker list should not close.
+                if (target.closest('input.itimepicker') || target.closest('div.time-picker-list')) {
+                    return;
                 }
+                inst.hidePicker();
             });
         }
     }
 
     /**
-     * Opens the time picker for the supplied input.
-     * @param {*} input - Input value.
-     */
+    * Mark matching inputs as time-picker inputs and bind open handlers.
+    * @param {string} elements - CSS selector for input elements.
+    */
+    render(elements) {
+        const inputElements = document.querySelectorAll(elements);
+        inputElements.forEach((inputElement) => {
+            if (!inputElement.classList.contains('itimepicker')) {
+                inputElement.type = 'text';
+                inputElement.classList.add('itimepicker');
+                inputElement.placeholder = 'HH:MM';
+            }
+            // Bind open handlers once per input.
+            if (!inputElement.dataset.itimepickerBound) {
+                inputElement.dataset.itimepickerBound = '1';
+                const open = () => {
+                    this.showTimePicker(inputElement);
+                    this.formatInputTime(inputElement);
+                };
+                inputElement.addEventListener('focus', open);
+                inputElement.addEventListener('click', open);
+            }
+        });
+    }
+
+    /**
+    * Render and position the picker near the input, then scroll to and
+    * highlight the currently selected time.
+    * @param {HTMLInputElement} input
+    */
     showTimePicker(input) {
         this.hidePicker();
-
         this.activeInput = input;
+        iTimePicker._activeInstance = this;
 
-        // Parse and validate user-configurable ranges before rendering options.
-        // Invalid values fall back to a safe default instead of freezing the UI.
         const parseClock = (raw, fallback) => {
             const value = raw === null || raw.trim() === '' ? fallback : Number(raw);
             if (!Number.isInteger(value)) return fallback;
@@ -5344,7 +5456,10 @@ class iTimePicker {
         const disabledRangesAttr = input.getAttribute('data-disabled-range');
         this.disabledTimeRanges = this.parseDisabledRanges(disabledRangesAttr);
 
-        const picker = this.createPicker(startTime, endTime, interval);
+        // Normalize the current input value once; pass it down for highlight + scroll.
+        const selectedTime = this.normalizeTimeValue(input.value);
+
+        const picker = this.createPicker(startTime, endTime, interval, selectedTime);
         document.body.appendChild(picker);
         this.pickerElement = picker;
 
@@ -5352,31 +5467,27 @@ class iTimePicker {
         picker.style.position = 'absolute';
         picker.style.top = (top + window.scrollY + height) + 'px';
         picker.style.left = (left + window.scrollX) + 'px';
+
+        this.scrollToSelectedTime(picker, selectedTime);
     }
 
-    /**
-     * Closes the time picker.
-     * @returns {void}
-     */
     hidePicker() {
+        // Only remove our own picker; avoid touching other instances.
         if (this.pickerElement) {
             this.pickerElement.remove();
             this.pickerElement = null;
         }
-
-        const picker = document.querySelector('div.time-picker-list');
-        if (picker) {
-            picker.remove();
-        }
     }
 
     /**
-     * Builds the time-picker options for the requested range.
-     * @param {*} startTime - StartTime value.
-     * @param {*} endTime - EndTime value.
-     * @param {*} interval - Interval value.
-     */
-    createPicker(startTime, endTime, interval) {
+    * Build the picker DOM with time options.
+    * @param {number} startTime - HHMM number.
+    * @param {number} endTime - HHMM number.
+    * @param {number} interval - Step in minutes.
+    * @param {string|null} selectedTime - Normalized 'HH:MM' to highlight, or null.
+    * @returns {HTMLElement}
+    */
+    createPicker(startTime, endTime, interval, selectedTime = null) {
         const picker = document.createElement('div');
         picker.classList.add('time-picker-list');
 
@@ -5410,7 +5521,9 @@ class iTimePicker {
             timeOption.classList.add('time-option');
 
             const isDisabled = this.isTimeDisabled(time);
+            const isSelected = selectedTime !== null && time === selectedTime;
 
+            // Base style; selected state overrides background/color/font-weight below.
             Object.assign(timeOption.style, {
                 padding: '8px 12px',
                 cursor: isDisabled ? 'not-allowed' : 'pointer',
@@ -5420,28 +5533,34 @@ class iTimePicker {
                 transition: 'background-color 0.15s ease'
             });
 
+            if (isSelected) {
+                timeOption.classList.add('selected');
+                // Selected highlight takes priority over disabled styling.
+                timeOption.style.backgroundColor = '#e8f4fd';
+            }
+
             if (!isDisabled) {
                 timeOption.addEventListener('mouseenter', () => {
-                    timeOption.style.backgroundColor = '#e8f4fd';
+                    // Do not overwrite the selected highlight on hover.
+                    if (!timeOption.classList.contains('selected')) {
+                        timeOption.style.backgroundColor = '#e8f4fd';
+                    }
                 });
                 timeOption.addEventListener('mouseleave', () => {
-                    timeOption.style.backgroundColor = 'transparent';
+                    if (!timeOption.classList.contains('selected')) {
+                        timeOption.style.backgroundColor = 'transparent';
+                    }
                 });
 
                 timeOption.addEventListener('click', () => {
                     if (this.activeInput) {
                         this.activeInput.value = time;
-                        this.activeInput.dispatchEvent(new Event('change', {
-                            bubbles: true
-                        }));
-                        this.activeInput.dispatchEvent(new Event('input', {
-                            bubbles: true
-                        }));
+                        this.activeInput.dispatchEvent(new Event('change', { bubbles: true }));
+                        this.activeInput.dispatchEvent(new Event('input', { bubbles: true }));
                         this.hidePicker();
                     }
                 });
             } else {
-
                 timeOption.title = 'This time is disabled';
             }
 
@@ -5452,19 +5571,84 @@ class iTimePicker {
     }
 
     /**
-     * Generates the selectable time list using minute offsets.
-     *
-     * Using one monotonically increasing minute counter avoids an infinite loop
-     * when interval is zero/negative and preserves intervals across hour changes
-     * (for example, every 7 minutes remains a 7-minute step at 01:02, 01:09...).
-     * A single-day range is supported; overnight ranges must be represented by
-     * two separate pickers because a time value alone has no date component.
-     *
-     * @param {number} startTime - Start time as HHMM (for example 600).
-     * @param {number} endTime - End time as HHMM (for example 2200).
-     * @param {number} interval - Positive interval in minutes, 1 through 60.
-     * @returns {string[]} Time values in HH:MM format.
-     */
+    * Scroll the picker list so the selected time option is centered.
+    * If the exact time is not in the list, scroll to the closest option.
+    * @param {HTMLElement} picker
+    * @param {string|null} selected - Normalized 'HH:MM' or null.
+    */
+    scrollToSelectedTime(picker, selected) {
+        if (!selected) return;
+
+        const options = picker.querySelectorAll('.time-option');
+        let target = null;
+        let closestDiff = Infinity;
+
+        for (const option of options) {
+            if (option.textContent === selected) {
+                target = option;
+                break;
+            }
+            const optMinutes = this.timeToMinutes(option.textContent);
+            const selMinutes = this.timeToMinutes(selected);
+            if (optMinutes !== null && selMinutes !== null) {
+                const diff = Math.abs(optMinutes - selMinutes);
+                if (diff < closestDiff) {
+                    closestDiff = diff;
+                    target = option;
+                }
+            }
+        }
+        if (!target) return;
+
+        const pickerHeight = picker.clientHeight;
+        const targetTop = target.offsetTop;
+        const targetHeight = target.offsetHeight;
+        const scrollTop = targetTop - (pickerHeight / 2) + (targetHeight / 2);
+        picker.scrollTop = Math.max(0, scrollTop);
+    }
+
+    /**
+    * Normalize a raw input value to 'HH:MM' if it represents a valid time.
+    * Accepts '18:30', '1830', '9:05', '905' (3-digit padded), etc.
+    * @param {string} raw
+    * @returns {string|null}
+    */
+    normalizeTimeValue(raw) {
+        if (typeof raw !== 'string') return null;
+        const trimmed = raw.trim();
+        if (!trimmed) return null;
+
+        // Already 'HH:MM' or 'H:MM'.
+        const colonMatch = trimmed.match(/^(\d{1,2}):(\d{2})$/);
+        if (colonMatch) {
+            const h = Number(colonMatch[1]);
+            const m = Number(colonMatch[2]);
+            if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+                return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+            }
+            return null;
+        }
+
+        // Numeric 'HHMM' or 'HMM' (e.g. '1830', '930').
+        if (/^\d{3,4}$/.test(trimmed)) {
+            const padded = trimmed.padStart(4, '0');
+            const h = Number(padded.slice(0, 2));
+            const m = Number(padded.slice(2, 4));
+            if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+                return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+            }
+        }
+
+        return null;
+    }
+
+    /**
+    * Generate 'HH:MM' option strings between start and end.
+    * @param {number} startTime - HHMM number.
+    * @param {number} endTime - HHMM number.
+    * @param {number} interval - Step in minutes.
+    * @returns {string[]}
+    */
     generateTimeOptions(startTime, endTime, interval) {
         const times = [];
         const isValidClock = value => Number.isInteger(value) &&
@@ -5484,6 +5668,8 @@ class iTimePicker {
             return times;
         }
 
+        // Loop condition uses <= before adding interval, so the last option
+        // never exceeds endMinutes.
         for (let totalMinutes = startMinutes; totalMinutes <= endMinutes; totalMinutes += interval) {
             const hour = Math.floor(totalMinutes / 60);
             const minute = totalMinutes % 60;
@@ -5492,11 +5678,6 @@ class iTimePicker {
         return times;
     }
 
-    /**
-     * Formats a duration in seconds as a clock value.
-     * @param {*} hour - Hour value.
-     * @param {*} minute - Minute value.
-     */
     formatTime(hour, minute) {
         const formattedHour = String(hour).padStart(2, '0');
         const formattedMinute = String(minute).padStart(2, '0');
@@ -5504,17 +5685,17 @@ class iTimePicker {
     }
 
     /**
-     * Normalizes a time string for display.
-     * @param {*} input - Input value.
-     */
+    * Format raw numeric input (e.g. '0930') into 'HH:MM'.
+    * Only 4-digit input is formatted; shorter input is left untouched.
+    */
     formatInputTime(input) {
         if (!input || typeof input.value !== 'string') return;
         const value = input.value.replace(/\D/g, '');
         if (value.length > 4) return;
 
         if (value.length === 4) {
-            const hour = parseInt(value.slice(0, 2));
-            const minute = parseInt(value.slice(2, 4));
+            const hour = parseInt(value.slice(0, 2), 10);
+            const minute = parseInt(value.slice(2, 4), 10);
 
             if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
                 input.value = this.formatTime(hour, minute);
@@ -5522,10 +5703,6 @@ class iTimePicker {
         }
     }
 
-    /**
-     * Parses disabled time ranges from the input configuration.
-     * @param {*} disabledRangesAttr - DisabledRangesAttr value.
-     */
     parseDisabledRanges(disabledRangesAttr) {
         if (!disabledRangesAttr) return [];
 
@@ -5537,6 +5714,7 @@ class iTimePicker {
             if (parts.length === 2) {
                 const start = this.timeToMinutes(parts[0].trim());
                 const end = this.timeToMinutes(parts[1].trim());
+                // Require start < end; empty ranges are ignored.
                 if (start !== null && end !== null && start < end) {
                     ranges.push({ start, end });
                 } else {
@@ -5548,12 +5726,9 @@ class iTimePicker {
         return ranges;
     }
 
-    /**
-     * Converts a time string into minutes after midnight.
-     * @param {*} timeStr - TimeStr value.
-     */
     timeToMinutes(timeStr) {
         if (typeof timeStr !== 'string') return null;
+        // Accept 1- or 2-digit hours (e.g. '9:00' or '09:00').
         const match = timeStr.trim().match(/^(\d{1,2}):(\d{2})$/);
         if (!match) return null;
         const hour = Number(match[1]);
@@ -5565,9 +5740,9 @@ class iTimePicker {
     }
 
     /**
-     * Checks whether a time value falls within a disabled range.
-     * @param {*} timeStr - TimeStr value.
-     */
+    * Return true if the given 'HH:MM' falls in any disabled range.
+    * Ranges are half-open [start, end): the end time itself is NOT disabled.
+    */
     isTimeDisabled(timeStr) {
         if (this.disabledTimeRanges.length === 0) return false;
 
@@ -5584,16 +5759,19 @@ class iTimePicker {
     }
 
     /**
-     * Returns the currently selected time value.
-     */
+    * Return the current value of the active input (or '' if none).
+    * NOTE: activeInput is not cleared on hidePicker().
+    */
     getValue() {
         return this.activeInput ? this.activeInput.value : '';
     }
 
     /**
-     * Sets the selected time value.
-     * @param {*} time - Time value.
-     */
+    * Set the active input value programmatically.
+    * NOTE: does not check disabledTimeRanges (disabled applies to UI only).
+    * @param {string} time - Must match /^(?:[01]\d|2[0-3]):[0-5]\d$/
+    * @returns {boolean}
+    */
     setValue(time) {
         if (!this.activeInput || typeof time !== 'string' ||
             !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) {
@@ -5605,18 +5783,39 @@ class iTimePicker {
     }
 }
 
-/**
- * URL-driven pagination widget. It preserves existing query parameters and
- * adds/updates the `page` parameter when the user selects another page.
- */
-class iPagination {
+// Class-level shared state for the single global click listener.
+iTimePicker._clickBound = false;
+iTimePicker._activeInstance = null;
 
+
+/**
+* Simple URL-based pagination.
+*
+* @param {HTMLElement} el - Container element (NOT a selector string).
+* @param {Object} [options]
+* @param {number} [options.mode=1] - 1: icon ellipsis, 2: numeric ellipsis.
+* @param {number} [options.size=5] - Visible page links (clamped 1-50).
+* @param {number} [options.total=1] - Total pages.
+* @param {string} [options.placeHolder=''] - Jump input placeholder.
+*/
+class iPagination {
     /**
-     * Creates a new instance and initializes its internal state.
-     * @param {*} el - El value.
-     * @param {*} options - Options value.
-     */
+    * @param {HTMLElement|string} el - Container element or CSS selector.
+    * @param {Object} [options]
+    * @param {number} [options.mode=1]
+    * @param {number} [options.size=5]
+    * @param {number} [options.total=1]
+    * @param {string} [options.placeHolder='']
+    */
     constructor(el, options) {
+        // Accept a selector string for convenience.
+        if (typeof el === 'string') {
+            el = document.querySelector(el);
+        }
+        if (!el) {
+            throw new Error('iPagination: container element not found.');
+        }
+        this.element = el;
 
         this.options = Object.assign({
             mode: 1,
@@ -5629,32 +5828,41 @@ class iPagination {
         this.url = new URL(window.location.href);
         this.searchParams = new URLSearchParams(this.url.search);
 
+        // Read the initial page from the URL, if present.
         if (this.searchParams.has('page')) {
             const requestedPage = parseInt(this.searchParams.get('page'), 10);
-            this.currentPage = Number.isFinite(requestedPage) ? Math.max(requestedPage, 1) : 1;
+            this.currentPage = Number.isFinite(requestedPage)
+                ? Math.max(requestedPage, 1)
+                : 1;
         }
 
+        // Remove 'page' from the base query so we can append it cleanly.
         this.searchParams.delete('page');
-        this.baseUrl = this.url.origin + this.url.pathname + '?' + this.searchParams.toString();
+        const query = this.searchParams.toString();
+        // baseUrl never ends with a bare '?'.
+        this.baseUrl = this.url.origin + this.url.pathname + (query ? '?' + query : '');
 
         this.renderPagination(el);
     }
 
     /**
-     * Builds the URL for a requested page number.
-     * @param {*} page - Page value.
-     */
+    * Build a page URL by appending (or replacing) the page parameter.
+    * @param {number} page
+    * @returns {string}
+    */
     createPageUrl(page) {
-        return (this.baseUrl + '&page=' + page).replace('?&', '?');
+        const sep = this.baseUrl.includes('?') ? '&' : '?';
+        return this.baseUrl + sep + 'page=' + encodeURIComponent(page);
     }
 
     /**
-     * Navigates to the page entered by the user.
-     * @param {*} inputElement - InputElement value.
-     */
+    * Bind Enter-to-jump behavior on the jump input.
+    * @param {HTMLInputElement} inputElement
+    */
     jumpToPage(inputElement) {
-        inputElement.addEventListener('keypress', (e) => {
-            if (e.key === 'Enter' || e.keyCode === 13) {
+        // Use keydown (keypress is deprecated).
+        inputElement.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
                 const maxPage = Math.max(1, parseInt(inputElement.getAttribute('data-max'), 10) || 1);
                 const requestedPage = parseInt(inputElement.value, 10) || 1;
                 const jumpToPage = Math.min(Math.max(requestedPage, 1), maxPage);
@@ -5664,11 +5872,9 @@ class iPagination {
     }
 
     /**
-     * Creates a pagination DOM element.
-     * @param {*} tag - Tag value.
-     * @param {*} className - ClassName value.
-     * @param {*} content - Content value.
-     */
+    * Create an element with optional class and inner HTML.
+    * NOTE: content is internally trusted HTML (page numbers, <i>, <span>).
+    */
     createPaginationElement(tag, className = '', content = '') {
         const element = document.createElement(tag);
         if (className) element.className = className;
@@ -5677,155 +5883,156 @@ class iPagination {
     }
 
     /**
-     * Renders the pagination controls.
-     * @param {*} element - Element value.
-     */
+    * Render pagination into the container (no-op if already rendered).
+    * @param {HTMLElement} element
+    */
     renderPagination(element) {
+        if (element.querySelector('div.iweby-pagination')) return;
 
-        if (!element.querySelector('div.iweby-pagination')) {
+        // Bound visible page links and normalize data attributes.
+        let pageSize = parseInt(element.getAttribute('data-size'), 10) || Number(this.options.size) || 5;
+        pageSize = Math.min(50, Math.max(1, pageSize));
+        let totalPage = parseInt(element.getAttribute('data-totalpage'), 10) || Number(this.options.total) || 1;
+        totalPage = Math.max(1, totalPage);
 
-            // Bound the number of visible page links and normalize bad data attributes.
-            let pageSize = parseInt(element.getAttribute('data-size'), 10) || Number(this.options.size) || 5;
-            pageSize = Math.min(50, Math.max(1, pageSize));
-            let totalPage = parseInt(element.getAttribute('data-totalpage'), 10) || Number(this.options.total) || 1;
-            totalPage = Math.max(1, totalPage);
+        this.currentPage = Math.min(this.currentPage, totalPage);
 
-            this.currentPage = Math.min(this.currentPage, totalPage);
+        const firstPage = 1;
+        const prevPage = Math.max(this.currentPage - 1, firstPage);
+        const nextPage = Math.min(this.currentPage + 1, totalPage);
+        const lastPage = totalPage;
+        const diffPageNum = Math.floor(pageSize / 2);
 
-            let firstPage = 1;
-            let prevPage = Math.max(this.currentPage - 1, firstPage);
-            let nextPage = Math.min(this.currentPage + 1, totalPage);
-            let lastPage = totalPage;
-            let diffPageNum = Math.floor(pageSize / 2);
-            let startPageNum = Math.max(this.currentPage - diffPageNum, firstPage);
-            let endPageNum = Math.min(this.currentPage + diffPageNum, lastPage);
+        let startPageNum = Math.max(this.currentPage - diffPageNum, firstPage);
+        let endPageNum = Math.min(this.currentPage + diffPageNum, lastPage);
 
-            if (endPageNum - startPageNum + 1 < pageSize) {
-                if (this.currentPage < firstPage + diffPageNum) {
-                    endPageNum = Math.min(lastPage, startPageNum + pageSize - 1);
-                } else {
-                    startPageNum = Math.max(firstPage, endPageNum - pageSize + 1);
-                }
-            }
-
-            if (totalPage > 1) {
-
-                const paginationContainer = this.createPaginationElement('div', 'iweby-pagination');
-                const paginationList = this.createPaginationElement('ul');
-
-                const firstPageContent = Number(this.options.mode) === 2 && this.currentPage > diffPageNum
-                    ? '<span>' + firstPage + '..</span>'
-                    : '<i></i><i></i>';
-                let firstPageLink = this.createPaginationElement('a', 'first', firstPageContent);
-                firstPageLink.href = this.createPageUrl(firstPage);
-                firstPageLink.title = 'First Page';
-
-                if (this.currentPage === firstPage) {
-                    firstPageLink.classList.add('disabled');
-                    firstPageLink.href = 'javascript:void(0);';
-                }
-                let firstLi = this.createPaginationElement('li');
-                firstLi.appendChild(firstPageLink);
-                paginationList.appendChild(firstLi);
-
-                let prevPageLink = this.createPaginationElement('a', 'prev', '<i></i>');
-                prevPageLink.href = this.createPageUrl(prevPage);
-                prevPageLink.title = 'Previous Page';
-                if (this.currentPage === firstPage) {
-                    prevPageLink.classList.add('disabled');
-                    prevPageLink.href = 'javascript:void(0);';
-                }
-                let prevLi = this.createPaginationElement('li');
-                prevLi.appendChild(prevPageLink);
-                paginationList.appendChild(prevLi);
-
-                for (let i = startPageNum; i <= endPageNum; i++) {
-                    const isCurrent = i === this.currentPage;
-                    let pageLink = this.createPaginationElement(
-                        'a',
-                        'num' + (isCurrent ? ' current' : ''),
-                        '<span>' + i + '</span>'
-                    );
-                    pageLink.href = this.createPageUrl(i);
-                    if (isCurrent) {
-                        pageLink.href = 'javascript:void(0);';
-                    }
-                    let pageLi = this.createPaginationElement('li');
-                    pageLi.appendChild(pageLink);
-                    paginationList.appendChild(pageLi);
-                }
-
-                let nextPageLink = this.createPaginationElement('a', 'next', '<i></i>');
-                nextPageLink.href = this.createPageUrl(nextPage);
-                nextPageLink.title = 'Next Page';
-                if (this.currentPage === lastPage) {
-                    nextPageLink.classList.add('disabled');
-                    nextPageLink.href = 'javascript:void(0);';
-                }
-                let nextLi = this.createPaginationElement('li');
-                nextLi.appendChild(nextPageLink);
-                paginationList.appendChild(nextLi);
-
-                const lastPageContent = Number(this.options.mode) === 2 && this.currentPage < totalPage - diffPageNum
-                    ? '<span>..' + lastPage + '</span>'
-                    : '<i></i><i></i>';
-                let lastPageLink = this.createPaginationElement('a', 'last', lastPageContent);
-                lastPageLink.href = this.createPageUrl(lastPage);
-                lastPageLink.title = 'Last Page';
-                if (this.currentPage === lastPage) {
-                    lastPageLink.classList.add('disabled');
-                    lastPageLink.href = 'javascript:void(0);';
-                }
-                let lastLi = this.createPaginationElement('li');
-                lastLi.appendChild(lastPageLink);
-                paginationList.appendChild(lastLi);
-
-                let inputLi = this.createPaginationElement('li');
-                let jumpInput = this.createPaginationElement('input', 'jumpto_page');
-                jumpInput.type = 'text';
-                jumpInput.placeholder = this.options.placeHolder;
-                jumpInput.setAttribute('data-max', totalPage);
-                jumpInput.setAttribute('aria-label', 'Jump to page');
-                this.jumpToPage(jumpInput);
-                inputLi.appendChild(jumpInput);
-                paginationList.appendChild(inputLi);
-
-                paginationContainer.appendChild(paginationList);
-                element.appendChild(paginationContainer);
+        // Ensure the visible window has exactly pageSize links when possible.
+        if (endPageNum - startPageNum + 1 < pageSize) {
+            if (this.currentPage < firstPage + diffPageNum) {
+                endPageNum = Math.min(lastPage, startPageNum + pageSize - 1);
+            } else {
+                startPageNum = Math.max(firstPage, endPageNum - pageSize + 1);
             }
         }
+
+        // A single page needs no pagination UI.
+        if (totalPage <= 1) return;
+
+        const paginationContainer = this.createPaginationElement('div', 'iweby-pagination');
+        const paginationList = this.createPaginationElement('ul');
+
+        // ---- First ----
+        const firstPageContent = Number(this.options.mode) === 2 && this.currentPage > diffPageNum
+            ? '<span>' + firstPage + '..</span>'
+            : '<i></i><i></i>';
+        const firstPageLink = this.createPaginationElement('a', 'first', firstPageContent);
+        firstPageLink.href = this.createPageUrl(firstPage);
+        firstPageLink.title = 'First Page';
+        if (this.currentPage === firstPage) {
+            firstPageLink.classList.add('disabled');
+            firstPageLink.href = 'javascript:void(0);';
+        }
+        const firstLi = this.createPaginationElement('li');
+        firstLi.appendChild(firstPageLink);
+        paginationList.appendChild(firstLi);
+
+        // ---- Prev ----
+        const prevPageLink = this.createPaginationElement('a', 'prev', '<i></i>');
+        prevPageLink.href = this.createPageUrl(prevPage);
+        prevPageLink.title = 'Previous Page';
+        if (this.currentPage === firstPage) {
+            prevPageLink.classList.add('disabled');
+            prevPageLink.href = 'javascript:void(0);';
+        }
+        const prevLi = this.createPaginationElement('li');
+        prevLi.appendChild(prevPageLink);
+        paginationList.appendChild(prevLi);
+
+        // ---- Page numbers ----
+        for (let i = startPageNum; i <= endPageNum; i++) {
+            const isCurrent = i === this.currentPage;
+            const pageLink = this.createPaginationElement(
+                'a',
+                'num' + (isCurrent ? ' current' : ''),
+                '<span>' + i + '</span>'
+            );
+            pageLink.href = this.createPageUrl(i);
+            if (isCurrent) {
+                pageLink.href = 'javascript:void(0);';
+            }
+            const pageLi = this.createPaginationElement('li');
+            pageLi.appendChild(pageLink);
+            paginationList.appendChild(pageLi);
+        }
+
+        // ---- Next ----
+        const nextPageLink = this.createPaginationElement('a', 'next', '<i></i>');
+        nextPageLink.href = this.createPageUrl(nextPage);
+        nextPageLink.title = 'Next Page';
+        if (this.currentPage === lastPage) {
+            nextPageLink.classList.add('disabled');
+            nextPageLink.href = 'javascript:void(0);';
+        }
+        const nextLi = this.createPaginationElement('li');
+        nextLi.appendChild(nextPageLink);
+        paginationList.appendChild(nextLi);
+
+        // ---- Last ----
+        const lastPageContent = Number(this.options.mode) === 2 && this.currentPage < totalPage - diffPageNum
+            ? '<span>..' + lastPage + '</span>'
+            : '<i></i><i></i>';
+        const lastPageLink = this.createPaginationElement('a', 'last', lastPageContent);
+        lastPageLink.href = this.createPageUrl(lastPage);
+        lastPageLink.title = 'Last Page';
+        if (this.currentPage === lastPage) {
+            lastPageLink.classList.add('disabled');
+            lastPageLink.href = 'javascript:void(0);';
+        }
+        const lastLi = this.createPaginationElement('li');
+        lastLi.appendChild(lastPageLink);
+        paginationList.appendChild(lastLi);
+
+        // ---- Jump input ----
+        const inputLi = this.createPaginationElement('li');
+        const jumpInput = this.createPaginationElement('input', 'jumpto_page');
+        jumpInput.type = 'text';
+        jumpInput.placeholder = this.options.placeHolder;
+        jumpInput.setAttribute('data-max', totalPage);
+        jumpInput.setAttribute('aria-label', 'Jump to page');
+        this.jumpToPage(jumpInput);
+        inputLi.appendChild(jumpInput);
+        paginationList.appendChild(inputLi);
+
+        paginationContainer.appendChild(paginationList);
+        element.appendChild(paginationContainer);
     }
 
     /**
-     * Updates the total number of records or pages.
-     * @param {*} newTotal - NewTotal value.
-     * @param {*} element - Element value.
-     */
+    * Update the total page count and re-render.
+    * @param {number} newTotal
+    * @param {HTMLElement} element
+    */
     updateTotal(newTotal, element) {
-        // Keep both the option and the data attribute in sync; renderPagination
-        // reads data-totalpage first for backwards compatibility.
         const normalizedTotal = Math.max(1, parseInt(newTotal, 10) || 1);
         this.options.total = normalizedTotal;
         element.setAttribute('data-totalpage', String(normalizedTotal));
 
         const existing = element.querySelector('.iweby-pagination');
-        if (existing) {
-            existing.remove();
-        }
+        if (existing) existing.remove();
         this.renderPagination(element);
     }
 
     /**
-     * Returns the active page number.
-     */
+    * @returns {number} Current page number.
+    */
     getCurrentPage() {
         return this.currentPage;
     }
 
     /**
-     * Changes the active page and refreshes the pagination view.
-     * @param {*} page - Page value.
-     */
+    * Navigate to a page (clamped to [1, total]).
+    * @param {number} page
+    */
     goToPage(page) {
         const totalPage = Math.max(1, parseInt(this.options.total, 10) || 1);
         const requestedPage = parseInt(page, 10) || 1;
@@ -5837,16 +6044,15 @@ class iPagination {
 }
 
 /**
- * Standalone draggable/resizable modal window. Its content API intentionally
- * accepts trusted HTML; build plain text with textContent before calling it.
- */
+* Standalone draggable/resizable modal window. Its content API intentionally
+* accepts trusted HTML; build plain text with textContent before calling it.
+*/
 class iModalDialog {
-
     /**
-     * Creates a new instance and initializes its internal state.
-     * @param {*} content - Content value.
-     * @param {*} options - Options value.
-     */
+    * Creates a new instance and initializes its internal state.
+    * @param {*} content - Content value.
+    * @param {*} options - Options value.
+    */
     constructor(content = '', options) {
         this.options = Object.assign({
             title: '',
@@ -5867,9 +6073,9 @@ class iModalDialog {
     }
 
     /**
-     * Creates and attaches the modal DOM structure.
-     * @param {*} content - Content value.
-     */
+    * Creates and attaches the modal DOM structure.
+    * @param {*} content - Content value.
+    */
     createModal(content) {
 
         this.modal = document.createElement('div');
@@ -5944,9 +6150,9 @@ class iModalDialog {
     }
 
     /**
-     * Raises this modal above other open modals.
-     * @returns {void}
-     */
+    * Raises this modal above other open modals.
+    * @returns {void}
+    */
     bringToFront() {
         let maxZ = 200;
 
@@ -5963,9 +6169,9 @@ class iModalDialog {
     }
 
     /**
-     * Enables dragging the modal by its title bar.
-     * @returns {void}
-     */
+    * Enables dragging the modal by its title bar.
+    * @returns {void}
+    */
     makeDraggable() {
         let offsetX, offsetY, isDragging = false;
 
@@ -5997,9 +6203,9 @@ class iModalDialog {
     }
 
     /**
-     * Enables resizing the modal from its resize handle.
-     * @returns {void}
-     */
+    * Enables resizing the modal from its resize handle.
+    * @returns {void}
+    */
     makeResizable() {
         let isResizing = false, startX, startY, startWidth, startHeight;
         const handle = this.modal.querySelector('div.resize-handle');
@@ -6035,9 +6241,9 @@ class iModalDialog {
     }
 
     /**
-     * Adds maximize and restore behavior to the modal.
-     * @returns {void}
-     */
+    * Adds maximize and restore behavior to the modal.
+    * @returns {void}
+    */
     makeMaximizable() {
         this.isMaximized = false;
         this.normalState = { width: '', height: '', left: '', top: '' };
@@ -6074,9 +6280,9 @@ class iModalDialog {
     }
 
     /**
-     * Removes the modal and releases its document-level event listeners.
-     * @returns {void}
-     */
+    * Removes the modal and releases its document-level event listeners.
+    * @returns {void}
+    */
     close() {
         this._documentListeners.forEach(([eventType, handler]) => {
             document.removeEventListener(eventType, handler);
@@ -6086,9 +6292,9 @@ class iModalDialog {
     }
 
     /**
-     * Replaces the modal body with trusted HTML content.
-     * @param {*} newContent - NewContent value.
-     */
+    * Replaces the modal body with trusted HTML content.
+    * @param {*} newContent - NewContent value.
+    */
     setContent(newContent) {
         const contentDiv = this.modal.querySelector('.content');
         if (contentDiv) {
@@ -6097,10 +6303,10 @@ class iModalDialog {
     }
 
     /**
-     * Updates the modal title text.
-     * @param {*} newTitle - NewTitle value.
-     * @returns {void}
-     */
+    * Updates the modal title text.
+    * @param {*} newTitle - NewTitle value.
+    * @returns {void}
+    */
     setTitle(newTitle) {
         const titleSpan = this.modal.querySelector('.title');
         if (titleSpan) {
