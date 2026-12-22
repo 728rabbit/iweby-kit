@@ -56,7 +56,7 @@
                 border: 2px dotted var(--icolor-gray);
             }
 
-            div.iweby-grid div[class*="icolumn-"] { border: 2px dotted var(--icolor-gray); }
+            #tinymce div.iweby-grid div[class*="icolumn-"] { border: 2px dotted var(--icolor-gray); }
             
         </style>
     </head>
@@ -423,92 +423,93 @@
                 </div>
                 
             </div>
-            <script>const iweby = (new iwebyKit()).init();(new floatingSocialShare());</script>
-            <script>
-            function iwebyFunc() { 
-                // dialog
-                document.getElementById('btn-alert-dialog').addEventListener('click', function() {
-                    iweby.alert('您好！ Hello!'); 
-                });
+        </div>
+        <!-- init iweby -->
+        <script>const iweby = (new iwebyKit()).init();(new floatingSocialShare());</script>
+        <script>
+        function iwebyFunc() { 
+            // dialog
+            document.getElementById('btn-alert-dialog').addEventListener('click', function() {
+                iweby.alert('您好！ Hello!'); 
+            });
 
-                document.getElementById('btn-confirm-dialog').addEventListener('click', function() { 
-                    iweby.confirm('您確定要刪除嗎？<br/>Are you sure you want to delete?', function(result) { 
-                        console.log(result);
-                    }); 
-                });
+            document.getElementById('btn-confirm-dialog').addEventListener('click', function() { 
+                iweby.confirm('您確定要刪除嗎？<br/>Are you sure you want to delete?', function(result) { 
+                    console.log(result);
+                }); 
+            });
 
-                document.getElementById('btn-content-dialog').addEventListener('click', function() { 
-                    iweby.dialog('您好！ Hello!', function() { 
-                        console.log('init info dialog');
-                    }, function() {
-                        console.log('close info dialog');
-                    }); 
-                });
+            document.getElementById('btn-content-dialog').addEventListener('click', function() { 
+                iweby.dialog('您好！ Hello!', function() { 
+                    console.log('init info dialog');
+                }, function() {
+                    console.log('close info dialog');
+                }); 
+            });
 
-                document.getElementById('btn-modal-dialog').addEventListener('click', function() {
-                    iweby.modalDialog('<h1>您好！ Hello!</h1>', null, {'title': '系統提示', 'ClassName': '', 'width': 800, 'height': 600 });
-                });
-                
-                // request
-                document.getElementById('btn-post').addEventListener('click', function() {
-                    iweby.doPost({
-                        url: './test.php',
-                        payload: {
-                            name_1: 1,
-                            name_2: 2
-                        },
-                        dataType: 'text'
-                    }, function(responseData) {
-                        console.log(responseData);
-                        alert('post done');
-                    });
-                });
+            document.getElementById('btn-modal-dialog').addEventListener('click', function() {
+                iweby.modalDialog('<h1>您好！ Hello!</h1>', null, {'title': '系統提示', 'ClassName': '', 'width': 800, 'height': 600 });
+            });
 
-
-                document.getElementById('btn-get').addEventListener('click', function() {
-                    iweby.doFetch({
-                        url: './test.php',
-                        payload: {
-                            name_1: 1,
-                            name_2: 2
-                        },
-                        dataType: 'text'
-                    }, function(responseData) {
-                        console.log(responseData);
-                        alert('get done');
-                    });
-                });
-
-                // pagination
-                iweby.pagination('div.mypage');
-
-                // uploader
-                iweby.uploaderArea('myfiles', {
+            // request
+            document.getElementById('btn-post').addEventListener('click', function() {
+                iweby.doPost({
                     url: './test.php',
                     payload: {
-                        name: 'Chan Tai Man'
+                        name_1: 1,
+                        name_2: 2
                     },
-                    dataType: 'text',
-                    allowedTypes: 'jpg|png'
-                }, function() {
-                    alert('end upload 1');
+                    dataType: 'text'
+                }, function(responseData) {
+                    console.log(responseData);
+                    alert('post done');
                 });
+            });
 
-                // Handle file selection button
-                document.getElementById('btn-select-files').addEventListener('click', function() { 
-                    iweby.uploader({
-                        url: './test.php',
-                        payload: {
-                            name: 'abc'
-                        },
-                        dataType: 'text'
-                    });
+
+            document.getElementById('btn-get').addEventListener('click', function() {
+                iweby.doFetch({
+                    url: './test.php',
+                    payload: {
+                        name_1: 1,
+                        name_2: 2
+                    },
+                    dataType: 'text'
+                }, function(responseData) {
+                    console.log(responseData);
+                    alert('get done');
                 });
-                
-                
-                iweby.setLabelDot();
-            }
-            
-            </script>
+            });
+
+            // pagination
+            iweby.pagination('div.mypage');
+
+            // uploader
+            iweby.uploaderArea('myfiles', {
+                url: './test.php',
+                payload: {
+                    name: 'Chan Tai Man'
+                },
+                dataType: 'text',
+                allowedTypes: 'jpg|png'
+            }, function() {
+                alert('end upload 1');
+            });
+
+            // Handle file selection button
+            document.getElementById('btn-select-files').addEventListener('click', function() { 
+                iweby.uploader({
+                    url: './test.php',
+                    payload: {
+                        name: 'abc'
+                    },
+                    dataType: 'text'
+                });
+            });
+
+
+            iweby.setLabelDot();
+        }
+        </script>
     </body>
 </html>
