@@ -1029,6 +1029,7 @@ div.iweby-checkbox {
     min-width: 20px;
     min-height: 20px;
     vertical-align: middle;
+    overflow: hidden;
 }
 
 div.iweby-checkbox * {
@@ -1074,7 +1075,7 @@ div.iweby-checkbox > input[type="checkbox"] {
     display: block;
     width: 20px;
     height: 20px;
-    top: 2px;
+    top: 7px;
     left: 0px;
     opacity: 0;
     -ms-filter: "progid:DXImageTransform.Microsoft.Alpha(Opacity=0)";
@@ -1103,6 +1104,7 @@ div.iweby-radio {
     min-width: 20px;
     min-height: 20px;
     vertical-align: middle;
+    overflow: hidden;
 }
 
 div.iweby-radio * {
@@ -1144,7 +1146,7 @@ div.iweby-radio > input[type="radio"] {
     display: block;
     width: 20px;
     height: 20px;
-    top: 2px;
+    top: 7px;
     left: 0px;
     opacity: 0;
     -ms-filter: "progid:DXImageTransform.Microsoft.Alpha(Opacity=0)";
