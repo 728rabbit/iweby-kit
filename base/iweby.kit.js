@@ -296,7 +296,7 @@ class iwebyKit {
         thisInstance.bodyBound = true;
 
         // Debounce delays (ms) used by delegated handlers.
-        const AUTocomplete_DELAY = 300;   // autocomplete request debounce
+        const AUTOCOMPLETE_DELAY = 300;   // autocomplete request debounce
         const SCROLL_DELAY = 100;         // scroll handler debounce
         const RESIZE_DELAY = 100;         // resize handler debounce
 
@@ -638,7 +638,7 @@ class iwebyKit {
 
                         ac.appendChild(fillOptions);
                     });
-                }, AUTocomplete_DELAY));
+                }, AUTOCOMPLETE_DELAY));
             }
 
             // ---- Custom select filter ----
@@ -2568,7 +2568,7 @@ class iwebyKit {
                             const re = /^([^\[\]]+)|\[([^\]]*)\]/g;
                             let m;
                             while ((m = re.exec(key)) !== null) {
-                                parts.push(m[1] !== undefined ? m[1] : m[2]);
+                                parts.push((m[1] !== undefined) ? m[1] : m[2]);
                             }
                             return parts;
                         };
@@ -2578,31 +2578,30 @@ class iwebyKit {
                             let node = target;
                             for (let i = 0; i < path.length; i++) {
                                 const seg = path[i];
-                                if (hasUnsafeSegment(seg)) return;
-                                const isLast = i === path.length - 1;
+                                if (hasUnsafeSegment(seg)) { return; }
+                                const isLast = (i === path.length - 1);
                                 if (isLast) {
                                     if (seg === '') {
-                                        if (Array.isArray(node)) node.push(value);
+                                        if (Array.isArray(node)) { node.push(value); }
                                         return;
                                     }
                                     if (Array.isArray(node)) {
                                         const idx = Number(seg);
-                                        if (Number.isInteger(idx) && idx >= 0) node[idx] = value;
-                                        else node.push(value);
+                                        if (Number.isInteger(idx) && idx >= 0) { node[idx] = value; }
+                                        else { node.push(value); }
                                         return;
                                     }
                                     if (Object.prototype.hasOwnProperty.call(node, seg)) {
-                                        if (!Array.isArray(node[seg])) node[seg] = [node[seg]];
+                                        if (!Array.isArray(node[seg])) { node[seg] = [node[seg]]; }
                                         node[seg].push(value);
                                     } else {
                                         node[seg] = value;
                                     }
                                 } else {
                                     const nextSeg = path[i + 1];
-                                    const needArray = nextSeg === '' || /^\d+$/.test(nextSeg);
-                                    if (node[seg] === undefined || node[seg] === null ||
-                                        typeof node[seg] !== 'object') {
-                                        node[seg] = needArray ? [] : Object.create(null);
+                                    const needArray = (nextSeg === '' || /^\d+$/.test(nextSeg));
+                                    if (node[seg] === undefined || node[seg] === null || (typeof node[seg] !== 'object')) {
+                                        node[seg] = (needArray ? [] : Object.create(null));
                                     }
                                     node = node[seg];
                                 }
@@ -2611,8 +2610,8 @@ class iwebyKit {
 
                         formData.forEach(function(value, key) {
                             const path = parseFieldPath(key);
-                            if (path.length === 0) return;
-                            if (path.some(hasUnsafeSegment)) return;
+                            if (path.length === 0) { return; }
+                            if (path.some(hasUnsafeSegment)) { return; }
                             setNestedValue(requestData.payload, path, value);
                         });
                         
@@ -2676,12 +2675,21 @@ class iwebyKit {
                     const resetElements = form.querySelectorAll('input, select, textarea');
                     if (resetElements.length > 0) {
                         resetElements.forEach(function(element) {
+                            console.log(element);
+                            console.log(element.type);
                             if (thisInstance.isMatch(element.type, 'checkbox') ||
-                                thisInstance.isMatch(element.type, 'radio') ||
                                 thisInstance.isMatch(element.type, 'select-one') ||
                                 thisInstance.isMatch(element.type, 'select-multiple')) {
                                 element.dispatchEvent(new Event('change', { bubbles: true }));
-                            } else {
+                            } 
+                            else if (thisInstance.isMatch(element.type, 'radio')) {
+                                const rbWrap = element.closest('div.iweby-radio');
+                                if (rbWrap) {
+                                    rbWrap.classList.toggle('checked', element.checked);
+                                    rbWrap.classList.remove('error');
+                                }
+                            }
+                            else {
                                 if (element.closest('div.iweby-input-autocomplete')) {
                                     const ac = element.closest('div.iweby-input-autocomplete');
                                     ac.classList.remove('error');
@@ -2713,7 +2721,7 @@ class iwebyKit {
                             }
                         });
                     }
-                }, 100, false));
+                }, 250, false));
             });
         }
     }
