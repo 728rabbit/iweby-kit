@@ -450,40 +450,53 @@ class iwebyKit {
                     });
 
                     // Handle option selection.
-                    if (target.closest('a') && target.closest('li.node')) {
+                    // Optgroup headings have no data-value/data-option-index and are ignored.
+                    const optionAnchor = target.closest('li.node > a[data-value][data-option-index]');
+                    if (optionAnchor) {
                         const isMultiple = selectWrap.classList.contains('iweby-select-multiple');
                         const selectElement = selectWrap.querySelector('div.real > select');
                         if (!selectElement) { return; }
 
-                        // Collect currently selected values from native options.
-                        const collectSelected = () => {
-                            const values = [];
-                            selectElement.querySelectorAll('option').forEach(function(option) {
-                                if (option.selected) { values.push(option.value.toString()); }
-                            });
-                            return values;
-                        };
+                        // Resolve the exact native option by index. This also handles
+                        // duplicate option values and detects disabled options reliably.
+                        const optionIndex = Number(optionAnchor.getAttribute('data-option-index'));
+                        const nativeOption = (
+                            Number.isInteger(optionIndex) && optionIndex >= 0
+                                ? selectElement.options[optionIndex]
+                                : null
+                        );
+                        if (!nativeOption) { return; }
 
-                        let selectedOptions = collectSelected();
+                        const optionParent = nativeOption.parentElement;
+                        const isOptionDisabled = (
+                            selectElement.disabled ||
+                            nativeOption.disabled ||
+                            (optionParent && optionParent.tagName === 'OPTGROUP' && optionParent.disabled)
+                        );
+
+                        // Keep the virtual UI in sync if disabled state changes dynamically.
+                        const optionLi = optionAnchor.closest('li.node');
+                        if (optionLi) {
+                            optionLi.classList.toggle('node-disabled', Boolean(isOptionDisabled));
+                        }
+                        optionAnchor.setAttribute('aria-disabled', String(Boolean(isOptionDisabled)));
+                        optionAnchor.style.opacity = isOptionDisabled ? '0.5' : '';
+                        optionAnchor.style.cursor = isOptionDisabled ? 'not-allowed' : '';
+
+                        // Disabled options remain visible but can never be selected.
+                        if (isOptionDisabled) { return; }
 
                         if (isMultiple) {
-                            const anchor = target.closest('a');
-                            const selectedValue = ((anchor && anchor.getAttribute('data-value')) || '').toString();
-                            if (!selectedOptions.includes(selectedValue)) {
-                                selectedOptions.push(selectedValue);
-                            } else {
-                                selectedOptions = selectedOptions.filter(v => v !== selectedValue);
-                            }
-                            selectElement.querySelectorAll('option').forEach(function(option) {
-                                option.selected = selectedOptions.includes(option.value.toString());
-                            });
-                            selectElement.dispatchEvent(new Event('change', { bubbles: true }));
+                            // Toggle this exact option. Using the option element
+                            // avoids accidentally selecting duplicate values.
+                            nativeOption.selected = !nativeOption.selected;
                         } else {
                             selectWrap.classList.remove('show');
-                            const anchor = target.closest('a');
-                            selectElement.value = (anchor && anchor.getAttribute('data-value')) || '';
-                            selectElement.dispatchEvent(new Event('change', { bubbles: true }));
+                            // Select this exact option, even when values are duplicated.
+                            nativeOption.selected = true;
                         }
+
+                        selectElement.dispatchEvent(new Event('change', { bubbles: true }));
                     }
                 } else {
                     // No virtual options: close all selects.
@@ -1195,13 +1208,25 @@ class iwebyKit {
                                 parentLi.classList.add('node', 'node-parent');
                                 const parentLink = document.createElement('a');
                                 parentLink.textContent = (optionGroup.getAttribute('label') || '');
+                                if (optionGroup.disabled) {
+                                    parentLi.classList.add('node-disabled');
+                                    parentLink.setAttribute('aria-disabled', 'true');
+                                    parentLink.style.opacity = '0.5';
+                                    parentLink.style.cursor = 'not-allowed';
+                                }
                                 parentLi.appendChild(parentLink);
 
                                 const childUl = document.createElement('ul');
                                 Array.from(optionGroup.children).forEach(function(option) {
                                     if (option.hasAttribute('value') || option.value !== '') {
+                                        // An option is effectively disabled when either it
+                                        // or its containing optgroup is disabled.
+                                        const isOptionDisabled = (option.disabled || optionGroup.disabled);
                                         const childLi = document.createElement('li');
                                         childLi.classList.add('node');
+                                        if (isOptionDisabled) {
+                                            childLi.classList.add('node-disabled');
+                                        }
                                         if (option.selected) {
                                             childLi.classList.add('node-selected');
                                             childLi.setAttribute('data-ori', 'selected');
@@ -1209,7 +1234,13 @@ class iwebyKit {
                                         }
                                         const childLink = document.createElement('a');
                                         childLink.setAttribute('data-value', option.value);
+                                        childLink.setAttribute('data-option-index', option.index);
                                         childLink.textContent = option.textContent;
+                                        if (isOptionDisabled) {
+                                            childLink.setAttribute('aria-disabled', 'true');
+                                            childLink.style.opacity = '0.5';
+                                            childLink.style.cursor = 'not-allowed';
+                                        }
                                         childLi.appendChild(childLink);
                                         childUl.appendChild(childLi);
                                     }
@@ -1222,7 +1253,14 @@ class iwebyKit {
                                 singleLi.classList.add('node');
                                 const singleLink = document.createElement('a');
                                 singleLink.setAttribute('data-value', optionGroup.value);
+                                singleLink.setAttribute('data-option-index', optionGroup.index);
                                 singleLink.textContent = optionGroup.textContent;
+                                if (optionGroup.disabled) {
+                                    singleLi.classList.add('node-disabled');
+                                    singleLink.setAttribute('aria-disabled', 'true');
+                                    singleLink.style.opacity = '0.5';
+                                    singleLink.style.cursor = 'not-allowed';
+                                }
                                 if (optionGroup.selected) {
                                     singleLi.classList.add('node-selected');
                                     singleLi.setAttribute('data-ori', 'selected');
@@ -1312,11 +1350,14 @@ class iwebyKit {
         const thisInstance = this;
 
         if (thisInstance.isValue(checkboxObject)) {
-            const checkboxes = (((typeof Element !== 'undefined') && (checkboxObject instanceof Element)) ? [checkboxObject] : Array.from(checkboxObject || []));
+            const checkboxes = thisInstance.normalizeTargets(
+                checkboxObject,
+                'input[type="checkbox"]'
+            );
 
             checkboxes.forEach(function(checkbox) {
                 checkbox.checked = Boolean(isChecked);
-                // Only sync wrapper if the checkbox is already wrapped.
+
                 const wrapper = checkbox.closest('div.iweby-checkbox');
                 if (wrapper) {
                     wrapper.classList.toggle('checked', checkbox.checked);
@@ -1379,59 +1420,70 @@ class iwebyKit {
         const thisInstance = this;
 
         if (thisInstance.isValue(radioObject)) {
-            const radios = (((typeof Element !== 'undefined') && (radioObject instanceof Element)) ? [radioObject] : Array.from(radioObject || []));
+            const radios = thisInstance.normalizeTargets(
+                radioObject,
+                'input[type="radio"]'
+            ).filter(radio => radio.matches?.('input[type="radio"]'));
 
-            if (radios.length === 1 && isChecked && radios[0].type === 'radio' && radios[0].name) {
+            const checked = Boolean(isChecked);
+
+            // Get radios belonging to the same native radio group.
+            const getRadioGroup = (radio) => {
+                if (!radio.name) { return [radio]; }
+
+                const root = radio.getRootNode();
+
+                const candidates = (
+                    root && typeof root.querySelectorAll === 'function'
+                        ? Array.from(root.querySelectorAll('input[type="radio"]'))
+                        : []
+                );
+
+                // Include the radio itself when it is detached from the DOM.
+                if (!candidates.includes(radio)) {
+                    candidates.push(radio);
+                }
+
+                return candidates.filter(peer =>
+                    peer.name === radio.name &&
+                    peer.form === radio.form
+                );
+            };
+
+            // Synchronize wrapper classes with the actual checked state.
+            const syncRadioGroup = (radio) => {
+                getRadioGroup(radio).forEach(function(peer) {
+                    const wrapper = peer.closest('div.iweby-radio');
+
+                    if (wrapper) {
+                        wrapper.classList.toggle('checked', peer.checked);
+                    }
+                });
+            };
+
+            if (
+                radios.length === 1 &&
+                checked &&
+                radios[0].name
+            ) {
                 // Single radio selected: mirror native group behavior.
                 const selected = radios[0];
-                const scope = (selected.form || document);
-                Array.from(scope.querySelectorAll('input[type="radio"]'))
-                    .filter(radio => radio.name === selected.name)
-                    .forEach(function(radio) {
-                        radio.checked = (radio === selected);
-                        const wrapper = radio.closest('div.iweby-radio');
-                        if (wrapper) {
-                            wrapper.classList.toggle('checked', radio.checked);
-                        }
-                    });
+
+                getRadioGroup(selected).forEach(function(radio) {
+                    radio.checked = (radio === selected);
+                });
+
+                syncRadioGroup(selected);
+
             } else {
                 // Assign checked state to all listed radios.
                 radios.forEach(function(radio) {
-                    radio.checked = Boolean(isChecked);
+                    radio.checked = checked;
                 });
 
-                // Refresh every affected group so wrapper classes match final state.
-                // Use a per-scope unique key to avoid collisions between forms.
-                const groups = new Map();
+                // Refresh every affected group.
                 radios.forEach(function(radio) {
-                    if (radio.type === 'radio' && radio.name) {
-                        const scope = (radio.form || document);
-                        if (!scope.iwebyRadioKey) {
-                            scope.iwebyRadioKey = Math.random().toString(36).slice(2);
-                        }
-                        const key = scope.iwebyRadioKey + '::' + radio.name;
-                        groups.set(key, { scope: scope, name: radio.name });
-                    }
-                });
-                groups.forEach(function(group) {
-                    Array.from(group.scope.querySelectorAll('input[type="radio"]'))
-                        .filter(radio => radio.name === group.name)
-                        .forEach(function(radio) {
-                            const wrapper = radio.closest('div.iweby-radio');
-                            if (wrapper) {
-                                wrapper.classList.toggle('checked', radio.checked);
-                            }
-                        });
-                });
-
-                // Non-radio inputs in the list (defensive): sync directly.
-                radios.forEach(function(radio) {
-                    if (radio.type !== 'radio') {
-                        const wrapper = radio.closest('div.iweby-radio');
-                        if (wrapper) {
-                            wrapper.classList.toggle('checked', radio.checked);
-                        }
-                    }
+                    syncRadioGroup(radio);
                 });
             }
         }
