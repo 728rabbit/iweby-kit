@@ -126,7 +126,7 @@
                                         <option value="ui_designer">用戶介面設計師 UI Designer</option>
                                     </optgroup>
                                     <optgroup label="管理類 Management">
-                                        <option value="manager">經理 Manager</option>
+                                        <option value="manager" disabled>經理 Manager</option>
                                         <option value="project_manager">專案經理 Project Manager</option>
                                         <option value="consultant">顧問 Consultant</option>
                                     </optgroup>
@@ -157,7 +157,7 @@
                                         <td width="110">
                                             <select name="telephone_code" data-validation="required" data-virtual="1">
                                                 <option value="852" selected>+852</option>
-                                                <option value="853">+853</option>
+                                                <option value="853" disabled>+853</option>
                                                 <option value="86">+86</option>
                                             </select>
                                         </td>
@@ -243,7 +243,7 @@
                                     <input type="checkbox" id="receiving_method_1" name="receiving_method[1000]" value="email" data-validation="required" checked>
                                     <label for="receiving_method_1">電郵 Email</label>
 
-                                    <input type="checkbox" id="receiving_method_2" name="receiving_method[]" value="mobile" data-validation="required" >
+                                    <input type="checkbox" id="receiving_method_2" name="receiving_method[]" value="mobile" data-validation="required">
                                     <label for="receiving_method_2">短信 MSM</label>
 
                                     <input type="checkbox" id="receiving_method_3" name="receiving_method[3000]" value="whatsapp" data-validation="required" checked>
