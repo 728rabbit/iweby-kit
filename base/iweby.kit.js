@@ -174,7 +174,7 @@ class iwebyKit {
             let htmlLang = (langParts[0] || 'en');
             if (htmlLang === 'zh') {
                 const isTraditional = langParts.some(part => ['hant', 'tw', 'hk', 'mo'].includes(part));
-                htmlLang = isTraditional ? 'zh_hant' : 'zh_hans';
+                htmlLang = (isTraditional ? 'zh_hant' : 'zh_hans');
             }
             if (!thisInstance.isValue(thisInstance.language[htmlLang])) {
                 htmlLang = 'en';
@@ -717,7 +717,7 @@ class iwebyKit {
                 virtualAnchors.forEach(function(anchor) {
                     const optionIndex = Number(anchor.getAttribute('data-option-index'));
                     const nativeOption = (
-                        Number.isInteger(optionIndex) && optionIndex >= 0
+                        (Number.isInteger(optionIndex) && optionIndex >= 0)
                             ? selectElement.options[optionIndex]
                             : null
                     );
@@ -753,13 +753,13 @@ class iwebyKit {
             // ---- Checkbox group ----
             else if (target.closest('div.iweby-checkbox')) {
                 const root = target.getRootNode();
-                const candidates = (root && typeof root.querySelectorAll === 'function')
+                const candidates = ((root && typeof root.querySelectorAll === 'function')
                     ? Array.from(root.querySelectorAll('input[type="checkbox"]'))
-                    : [];
+                    : []);
                 if (!candidates.includes(target)) { candidates.push(target); }
-                const relatedObject = target.name
+                const relatedObject = (target.name
                     ? candidates.filter(checkbox => checkbox.name === target.name && checkbox.form === target.form)
-                    : [target];
+                    : [target]);
 
                 relatedObject.forEach(function(relatedCheckbox) {
                     const cbWrap = relatedCheckbox.closest('div.iweby-checkbox');
@@ -776,13 +776,13 @@ class iwebyKit {
             // ---- Radio group ----
             else if (target.closest('div.iweby-radio')) {
                 const root = target.getRootNode();
-                const candidates = (root && typeof root.querySelectorAll === 'function')
+                const candidates = ((root && typeof root.querySelectorAll === 'function')
                     ? Array.from(root.querySelectorAll('input[type="radio"]'))
-                    : [];
+                    : []);
                 if (!candidates.includes(target)) { candidates.push(target); }
-                const relatedObject = target.name
+                const relatedObject = (target.name
                     ? candidates.filter(radio => radio.name === target.name && radio.form === target.form)
-                    : [target];
+                    : [target]);
 
                 // The browser already enforces native radio selection. Only mirror
                 // the actual checked state; never compare values case-insensitively.
@@ -2417,9 +2417,9 @@ class iwebyKit {
             formObject = document.querySelectorAll('form[data-ajax="1"]');
         } else if (typeof formObject === 'string') {
             const selector = formObject.trim();
-            formObject = selector
+            formObject = (selector
                 ? document.querySelectorAll(selector)
-                : document.querySelectorAll('form[data-ajax="1"]');
+                : document.querySelectorAll('form[data-ajax="1"]'));
         } else if ((typeof Element !== 'undefined') && (formObject instanceof Element)) {
             formObject = [formObject];
         } else if (Array.isArray(formObject) || (formObject && typeof formObject.length === 'number')) {
@@ -6232,8 +6232,8 @@ class iPagination {
         // Read the initial page from the URL, if present.
         if (this.searchParams.has('page')) {
             const rawPage = (this.searchParams.get('page') || '').trim();
-            const requestedPage = /^\d+$/.test(rawPage) ? Number(rawPage) : 1;
-            this.currentPage = (Number.isSafeInteger(requestedPage) && requestedPage > 0
+            const requestedPage = (/^\d+$/.test(rawPage) ? Number(rawPage) : 1);
+            this.currentPage = ((Number.isSafeInteger(requestedPage) && requestedPage > 0)
                 ? requestedPage
                 : 1);
         }
@@ -6432,7 +6432,7 @@ class iPagination {
     */
     updateTotal(newTotal, element) {
         const rawTotal = String(newTotal ?? '').trim();
-        const parsedTotal = /^\d+$/.test(rawTotal) ? Number(rawTotal) : 1;
+        const parsedTotal = (/^\d+$/.test(rawTotal) ? Number(rawTotal) : 1);
         const normalizedTotal = (Number.isSafeInteger(parsedTotal) && parsedTotal > 0) ? parsedTotal : 1;
         this.options.total = normalizedTotal;
         element.setAttribute('data-totalpage', String(normalizedTotal));
@@ -6456,7 +6456,7 @@ class iPagination {
     goToPage(page) {
         const totalPage = Math.max(1, parseInt(this.options.total, 10) || 1);
         const rawPage = String(page ?? '').trim();
-        const requestedPage = /^\d+$/.test(rawPage) ? Number(rawPage) : 1;
+        const requestedPage = (/^\d+$/.test(rawPage) ? Number(rawPage) : 1);
         const targetPage = Math.min(Math.max(requestedPage, 1), totalPage);
         if (targetPage !== this.currentPage) {
             window.location.href = this.createPageUrl(targetPage);
