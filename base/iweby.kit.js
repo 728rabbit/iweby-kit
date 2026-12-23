@@ -92,11 +92,15 @@ class iwebyKit {
         this.uploaderOptions = {};
         this.uploaderFiles = {};
         this.uploaderFilesIgnore = {};
+        // Prevent the same upload queue from being started more than once concurrently.
+        this.uploaderActiveQueues = new Set();
 
         // Event registry: map of "event:key" -> handler(s)
         // eventMap holds the lookup; eventListeners holds bound listeners for later removal
         this.eventMap = {};
         this.eventListeners = {};
+        // Prevent duplicate submit/reset listeners when initForm() is called repeatedly.
+        this.initializedForms = new WeakSet();
 
         // Guard flags to ensure one-time initialization
         this.initBound = false;
@@ -164,12 +168,18 @@ class iwebyKit {
          * DOM-ready initialization.
          */
         const initializeDOM = () => {
-            // Resolve language from <html lang="...">, normalizing to zh_hant / zh_hans.
-            const defaultLang = document.documentElement.lang;
-            const htmlLang = (defaultLang ? defaultLang.toLowerCase().replace(/-/g, '_') : 'en');
-            if (thisInstance.isValue(htmlLang) && thisInstance.isValue(thisInstance.language[htmlLang])) {
-                thisInstance.currentLangCode = htmlLang;
+            // Resolve common BCP 47 language tags to the supported language keys.
+            const defaultLang = (document.documentElement.lang || 'en').trim().toLowerCase();
+            const langParts = defaultLang.replace(/_/g, '-').split('-').filter(Boolean);
+            let htmlLang = (langParts[0] || 'en');
+            if (htmlLang === 'zh') {
+                const isTraditional = langParts.some(part => ['hant', 'tw', 'hk', 'mo'].includes(part));
+                htmlLang = isTraditional ? 'zh_hant' : 'zh_hans';
             }
+            if (!thisInstance.isValue(thisInstance.language[htmlLang])) {
+                htmlLang = 'en';
+            }
+            thisInstance.currentLangCode = htmlLang;
 
             // Compute a derived CSRF token from the meta tag, if present.
             const metaToken = document.querySelector('meta[name="csrf-token"]');
@@ -433,9 +443,15 @@ class iwebyKit {
                 const selectWrap = target.closest('div.iweby-select');
                 const virtualOptions = selectWrap.querySelector('div.virtual > div.options > ul');
                 if (thisInstance.isValue(virtualOptions)) {
-                    // Toggle dropdown when clicking the result anchor.
+                    // Toggle dropdown when clicking the result anchor. Disabled
+                    // selects remain closed, matching the native control.
                     if (target.closest('a.result')) {
-                        selectWrap.classList.toggle('show');
+                        const nativeSelect = selectWrap.querySelector('div.real > select');
+                        if (nativeSelect && nativeSelect.matches(':disabled')) {
+                            selectWrap.classList.remove('show');
+                        } else {
+                            selectWrap.classList.toggle('show');
+                        }
                     }
 
                     // Close other selects whose data-index differs.
@@ -469,8 +485,8 @@ class iwebyKit {
 
                         const optionParent = nativeOption.parentElement;
                         const isOptionDisabled = (
-                            selectElement.disabled ||
-                            nativeOption.disabled ||
+                            selectElement.matches(':disabled') ||
+                            nativeOption.matches(':disabled') ||
                             (optionParent && optionParent.tagName === 'OPTGROUP' && optionParent.disabled)
                         );
 
@@ -689,39 +705,42 @@ class iwebyKit {
                 const oriSmallTips = selectWrap.querySelector('small.tips');
                 if (oriSmallTips) { oriSmallTips.remove(); }
 
-                // Collect selected values from native options.
-                const selectedOptions = [];
-                target.querySelectorAll('option').forEach(function(option) {
-                    if (option.selected) { selectedOptions.push(option.value.toString()) };
+                const selectElement = selectWrap.querySelector('div.real > select');
+                if (!selectElement || target !== selectElement) { return; }
+
+                // Update each virtual option from its exact native option index.
+                // This handles duplicate values and valid empty-string values.
+                const selectedLabels = [];
+                const virtualAnchors = selectWrap.querySelectorAll(
+                    'div.virtual > div.options ul > li > a[data-option-index]'
+                );
+                virtualAnchors.forEach(function(anchor) {
+                    const optionIndex = Number(anchor.getAttribute('data-option-index'));
+                    const nativeOption = (
+                        Number.isInteger(optionIndex) && optionIndex >= 0
+                            ? selectElement.options[optionIndex]
+                            : null
+                    );
+                    const isSelected = Boolean(nativeOption && nativeOption.selected);
+                    const optionLi = anchor.closest('li.node');
+                    if (optionLi) {
+                        optionLi.classList.toggle('node-selected', isSelected);
+                    }
+                    if (isSelected) {
+                        selectedLabels.push((anchor.textContent || '').trim());
+                    }
                 });
 
-                // Update virtual option highlighting and label.
-                const virtualAnchors = selectWrap.querySelectorAll('div.virtual > div.options ul > li > a');
-                if (virtualAnchors.length > 0) {
-                    let selectedOptionLabel = '';
-                    virtualAnchors.forEach(function(anchor) {
-                        const optionValue = anchor.getAttribute('data-value');
-                        if (thisInstance.isValue(optionValue)) {
-                            if (selectedOptions.indexOf(optionValue) !== -1) {
-                                anchor.parentElement.classList.add('node-selected');
-                                if (thisInstance.isValue(selectedOptionLabel)) { selectedOptionLabel += ', '; }
-                                selectedOptionLabel += (anchor.textContent || '').trim();
-                            } else {
-                                anchor.parentElement.classList.remove('node-selected');
-                            }
-                        }
-                    });
+                const selectedOptionLabel = (selectedLabels.length > 0
+                    ? selectedLabels.join(', ')
+                    : (thisInstance.isValue(selectElement.getAttribute('data-default'))
+                        ? selectElement.getAttribute('data-default')
+                        : thisInstance.language[thisInstance.currentLangCode]['pleaseSelect']));
 
-                    if (!thisInstance.isValue(selectedOptionLabel)) {
-                        selectedOptionLabel = (thisInstance.isValue(target.getAttribute('data-default'))
-                            ? target.getAttribute('data-default')
-                            : thisInstance.language[thisInstance.currentLangCode]['pleaseSelect']);
-                    }
-
-                    const resultAnchor = selectWrap.querySelector('div.virtual > a.result');
-                    if (resultAnchor) {
-                        resultAnchor.textContent = selectedOptionLabel;
-                    }
+                const resultAnchor = selectWrap.querySelector('div.virtual > a.result');
+                if (resultAnchor) {
+                    resultAnchor.textContent = selectedOptionLabel;
+                    resultAnchor.setAttribute('aria-disabled', String(selectElement.matches(':disabled')));
                 }
             }
 
@@ -733,11 +752,15 @@ class iwebyKit {
 
             // ---- Checkbox group ----
             else if (target.closest('div.iweby-checkbox')) {
-                // Ignore unnamed checkboxes to avoid matching unrelated controls.
-                if (!target.name) { return; }
-                // Native checkbox groups are scoped to their owning form.
-                const controlScope = (target.form || document);
-                const relatedObject = Array.from(controlScope.querySelectorAll('input[type="checkbox"]')).filter(checkbox => checkbox.name === target.name);
+                const root = target.getRootNode();
+                const candidates = (root && typeof root.querySelectorAll === 'function')
+                    ? Array.from(root.querySelectorAll('input[type="checkbox"]'))
+                    : [];
+                if (!candidates.includes(target)) { candidates.push(target); }
+                const relatedObject = target.name
+                    ? candidates.filter(checkbox => checkbox.name === target.name && checkbox.form === target.form)
+                    : [target];
+
                 relatedObject.forEach(function(relatedCheckbox) {
                     const cbWrap = relatedCheckbox.closest('div.iweby-checkbox');
                     if (!cbWrap) { return; }
@@ -752,20 +775,21 @@ class iwebyKit {
 
             // ---- Radio group ----
             else if (target.closest('div.iweby-radio')) {
-                if (!target.name) { return; }
-                const selectedValue = target.value;
-                const controlScope = (target.form || document);
-                const relatedObject = Array.from(controlScope.querySelectorAll('input[type="radio"]')).filter(radio => radio.name === target.name);
+                const root = target.getRootNode();
+                const candidates = (root && typeof root.querySelectorAll === 'function')
+                    ? Array.from(root.querySelectorAll('input[type="radio"]'))
+                    : [];
+                if (!candidates.includes(target)) { candidates.push(target); }
+                const relatedObject = target.name
+                    ? candidates.filter(radio => radio.name === target.name && radio.form === target.form)
+                    : [target];
+
+                // The browser already enforces native radio selection. Only mirror
+                // the actual checked state; never compare values case-insensitively.
                 relatedObject.forEach(function(relatedRadio) {
                     const rbWrap = relatedRadio.closest('div.iweby-radio');
                     if (!rbWrap) { return; }
-                    if (thisInstance.isMatch(relatedRadio.value, selectedValue)) {
-                        relatedRadio.checked = true;
-                        rbWrap.classList.add('checked');
-                    } else {
-                        relatedRadio.checked = false;
-                        rbWrap.classList.remove('checked');
-                    }
+                    rbWrap.classList.toggle('checked', relatedRadio.checked);
                     rbWrap.classList.remove('error');
                 });
                 if (target.closest('div.iweby-radio-set')) {
@@ -938,19 +962,22 @@ class iwebyKit {
     * @returns {Element[]}
     */
     normalizeTargets(target, defaultSelector) {
-        const thisInstance = this;
-
-        if (!thisInstance.isValue(target)) {
+        // An omitted/null/blank-string target requests the default selector.
+        // An explicitly empty array or NodeList remains empty rather than selecting every input.
+        if (typeof target === 'undefined' || target === null ||
+            (typeof target === 'string' && target.trim() === '')) {
             return Array.from(document.querySelectorAll(defaultSelector));
         }
         if (typeof target === 'string') {
-            return Array.from(document.querySelectorAll(target));
+            return Array.from(document.querySelectorAll(target.trim()));
         }
         if ((typeof Element !== 'undefined') && (target instanceof Element)) {
             return [target];
         }
-        if (target && (typeof target.length === 'number')) {
-            return Array.from(target);
+        if (Array.isArray(target) || (target && typeof target.length === 'number')) {
+            return Array.from(target).filter(item =>
+                (typeof Element === 'undefined') || (item instanceof Element)
+            );
         }
         return [];
     }
@@ -1177,6 +1204,9 @@ class iwebyKit {
 
                     const resultLink = document.createElement('a');
                     resultLink.classList.add('result');
+                    if (select.matches(':disabled')) {
+                        resultLink.setAttribute('aria-disabled', 'true');
+                    }
                     virtualDiv.appendChild(resultLink);
 
                     const optionsDiv = document.createElement('div');
@@ -1208,7 +1238,7 @@ class iwebyKit {
                                 parentLi.classList.add('node', 'node-parent');
                                 const parentLink = document.createElement('a');
                                 parentLink.textContent = (optionGroup.getAttribute('label') || '');
-                                if (optionGroup.disabled) {
+                                if (select.matches(':disabled') || optionGroup.disabled) {
                                     parentLi.classList.add('node-disabled');
                                     parentLink.setAttribute('aria-disabled', 'true');
                                     parentLink.style.opacity = '0.5';
@@ -1221,7 +1251,9 @@ class iwebyKit {
                                     if (option.hasAttribute('value') || option.value !== '') {
                                         // An option is effectively disabled when either it
                                         // or its containing optgroup is disabled.
-                                        const isOptionDisabled = (option.disabled || optionGroup.disabled);
+                                        const isOptionDisabled = (
+                                            select.matches(':disabled') || option.matches(':disabled') || optionGroup.disabled
+                                        );
                                         const childLi = document.createElement('li');
                                         childLi.classList.add('node');
                                         if (isOptionDisabled) {
@@ -1255,7 +1287,7 @@ class iwebyKit {
                                 singleLink.setAttribute('data-value', optionGroup.value);
                                 singleLink.setAttribute('data-option-index', optionGroup.index);
                                 singleLink.textContent = optionGroup.textContent;
-                                if (optionGroup.disabled) {
+                                if (select.matches(':disabled') || optionGroup.matches(':disabled')) {
                                     singleLi.classList.add('node-disabled');
                                     singleLink.setAttribute('aria-disabled', 'true');
                                     singleLink.style.opacity = '0.5';
@@ -1353,7 +1385,7 @@ class iwebyKit {
             const checkboxes = thisInstance.normalizeTargets(
                 checkboxObject,
                 'input[type="checkbox"]'
-            );
+            ).filter(checkbox => checkbox.matches?.('input[type="checkbox"]'));
 
             checkboxes.forEach(function(checkbox) {
                 checkbox.checked = Boolean(isChecked);
@@ -1550,8 +1582,11 @@ class iwebyKit {
 
         const elements = document.querySelectorAll('video.iweby-video');
         elements.forEach(async function(e) {
-            if (e.closest('div.iweby-video')) { return; }
+            if (e.closest('div.iweby-video') || e.dataset.iwebyVideoInitializing === '1') { return; }
             if (!e.parentNode) { return; }
+            // The setup may await a lazy source fetch; guard against initComponent()
+            // starting a second setup while the first one is still pending.
+            e.dataset.iwebyVideoInitializing = '1';
 
             e.removeAttribute('controls');
 
@@ -1571,7 +1606,14 @@ class iwebyKit {
             if (sourceEl && !thisInstance.isValue(sourceEl.getAttribute('src')) && thisInstance.isValue(e.getAttribute('data-source'))) {
                 try {
                     const response = await fetch(e.getAttribute('data-source'));
+                    if (!response.ok) {
+                        throw new Error('HTTP ' + response.status + ' ' + response.statusText);
+                    }
                     const blob = await response.blob();
+                    if (!e.isConnected || !e.parentNode) {
+                        delete e.dataset.iwebyVideoInitializing;
+                        return;
+                    }
                     const blobUrl = URL.createObjectURL(blob);
                     sourceEl.src = blobUrl;
                     e.load();
@@ -1596,8 +1638,13 @@ class iwebyKit {
                         }, CANPLAY_DELAY);
                     });
                 } catch (err) {
-                    console.log('Failed to load video from ' + e.getAttribute('data-source'), err);
+                    console.warn('Failed to load video from ' + e.getAttribute('data-source'), err);
                 }
+            }
+
+            if (!e.isConnected || !e.parentNode) {
+                delete e.dataset.iwebyVideoInitializing;
+                return;
             }
 
             e.classList.remove('vframe');
@@ -1787,6 +1834,7 @@ class iwebyKit {
                 const existing = e.closest('div.iweby-responsive');
                 if (existing) { existing.appendChild(controls); }
             }
+            delete e.dataset.iwebyVideoInitializing;
         });
 
         if (typeof callBack === 'function') { callBack(); }
@@ -1974,7 +2022,7 @@ class iwebyKit {
     * @param {Function} errorCallBack - Optional error callback.
     */
     doPost(requestData, callBack, finalCallBack, progressCallBack, errorCallBack) {
-        this.doRequest(requestData, callBack, finalCallBack, progressCallBack, errorCallBack);
+        return this.doRequest(requestData, callBack, finalCallBack, progressCallBack, errorCallBack);
     }
 
     /**
@@ -1991,7 +2039,7 @@ class iwebyKit {
             method: 'GET',
             includedToken: false
         }, requestData);
-        this.doRequest(requestData, callBack, finalCallBack, progressCallBack, errorCallBack);
+        return this.doRequest(requestData, callBack, finalCallBack, progressCallBack, errorCallBack);
     }
 
     /**
@@ -2365,28 +2413,37 @@ class iwebyKit {
     initForm(formObject) {
         const thisInstance = this;
 
-        if (!thisInstance.isValue(formObject)) {
+        if (typeof formObject === 'undefined' || formObject === null) {
             formObject = document.querySelectorAll('form[data-ajax="1"]');
         } else if (typeof formObject === 'string') {
-            formObject = document.querySelectorAll(formObject);
+            const selector = formObject.trim();
+            formObject = selector
+                ? document.querySelectorAll(selector)
+                : document.querySelectorAll('form[data-ajax="1"]');
         } else if ((typeof Element !== 'undefined') && (formObject instanceof Element)) {
             formObject = [formObject];
+        } else if (Array.isArray(formObject) || (formObject && typeof formObject.length === 'number')) {
+            formObject = Array.from(formObject);
+        } else {
+            formObject = [];
         }
 
-        if (formObject && Number(formObject.length) > 0) {
+        if (formObject.length > 0) {
             formObject.forEach(function(form) {
-                const showTips = (
-                    !thisInstance.isMatch(form.getAttribute('data-showtips'), false) &&
-                    !thisInstance.isMatch(form.getAttribute('data-showtips'), 0)
-                );
+                if (!form || form.tagName !== 'FORM' || thisInstance.initializedForms.has(form)) { return; }
+                thisInstance.initializedForms.add(form);
+
+                const isExplicitlyFalse = (value => (
+                    value === false || value === 0 ||
+                    (typeof value === 'string' && ['false', '0', 'no', 'off'].includes(value.trim().toLowerCase()))
+                ));
+                const showTips = !isExplicitlyFalse(form.getAttribute('data-showtips'));
                 const busyMode = (thisInstance.isValue(form.getAttribute('data-busy'))
                     ? form.getAttribute('data-busy')
                     : true);
 
                 const alertAttr = form.getAttribute('data-alert');
-                const alertResult = (thisInstance.isValue(alertAttr)
-                    && !thisInstance.isMatch(alertAttr, false)
-                    && !thisInstance.isMatch(alertAttr, 0));
+                const alertResult = (thisInstance.isValue(alertAttr) && !isExplicitlyFalse(alertAttr));
 
                 form.removeAttribute('data-ajax');
                 form.removeAttribute('data-showtips');
@@ -2420,8 +2477,10 @@ class iwebyKit {
                     });
 
                     let canSubmit = true;
-                    const requiredInputs = form.querySelectorAll(
-                        'input[data-validation]:not(:disabled), select[data-validation]:not(:disabled), textarea[data-validation]:not(:disabled)'
+                    const requiredInputs = Array.from(form.elements).filter(input =>
+                        input.matches && input.matches(
+                            'input[data-validation]:not(:disabled), select[data-validation]:not(:disabled), textarea[data-validation]:not(:disabled)'
+                        )
                     );
                     if (requiredInputs.length > 0) {
                         requiredInputs.forEach(function(input) {
@@ -2434,8 +2493,8 @@ class iwebyKit {
                                     // input alone) so required validation is never silently skipped.
                                     const checkboxSet = input.closest('div.iweby-checkbox-set');
                                     const sameNameCheckboxes = (input.name
-                                        ? Array.from(form.querySelectorAll('input[type="checkbox"]'))
-                                            .filter(peer => peer.name === input.name)
+                                        ? Array.from(form.elements)
+                                            .filter(peer => peer.matches && peer.matches('input[type="checkbox"]') && peer.name === input.name)
                                         : [input]);
                                     const checkboxGroup = (checkboxSet
                                         ? Array.from(checkboxSet.querySelectorAll('input[type="checkbox"]'))
@@ -2459,8 +2518,8 @@ class iwebyKit {
                                     // accidentally matching a same-name control in another form.
                                     const radioSet = input.closest('div.iweby-radio-set');
                                     const sameNameRadios = (input.name
-                                        ? Array.from(form.querySelectorAll('input[type="radio"]'))
-                                            .filter(peer => peer.name === input.name)
+                                        ? Array.from(form.elements)
+                                            .filter(peer => peer.matches && peer.matches('input[type="radio"]') && peer.name === input.name)
                                         : [input]);
                                     const radioGroup = (radioSet
                                         ? Array.from(radioSet.querySelectorAll('input[type="radio"]'))
@@ -2480,36 +2539,41 @@ class iwebyKit {
                                 }
                             } else if (thisInstance.isMatch(input.type, 'select-one') ||
                                        thisInstance.isMatch(input.type, 'select-multiple')) {
-                                if (validationArray.includes('required') && !thisInstance.isValue(input.value)) {
-                                    if (showTips && !input.closest('div.iweby-select').querySelector('small.tips')) {
+                                const hasSelectedValue = (input.multiple
+                                    ? Array.from(input.selectedOptions).some(option => thisInstance.isValue(option.value))
+                                    : thisInstance.isValue(input.value));
+                                const selectWrap = input.closest('div.iweby-select') || input.parentElement || form;
+                                if (validationArray.includes('required') && !hasSelectedValue) {
+                                    if (showTips && selectWrap && !selectWrap.querySelector('small.tips')) {
                                         const errorTips = document.createElement('small');
                                         errorTips.classList.add('tips');
                                         errorTips.textContent = thisInstance.language[thisInstance.currentLangCode]['errorRequired'];
-                                        input.closest('div.iweby-select').appendChild(errorTips);
+                                        selectWrap.appendChild(errorTips);
                                     }
-                                    input.closest('div.iweby-select').classList.add('error');
+                                    if (selectWrap) { selectWrap.classList.add('error'); }
                                     canSubmit = false;
                                 }
                             } else {
+                                const inputWrap = input.closest('div.iweby-input') || input.parentElement || form;
                                 if (validationArray.includes('required') && !thisInstance.isValue(input.value)) {
-                                    if (showTips && !input.closest('div.iweby-input').querySelector('small.tips')) {
+                                    if (showTips && inputWrap && !inputWrap.querySelector('small.tips')) {
                                         const errorTips = document.createElement('small');
                                         errorTips.classList.add('tips');
                                         errorTips.textContent = thisInstance.language[thisInstance.currentLangCode]['errorRequired'];
-                                        input.closest('div.iweby-input').appendChild(errorTips);
+                                        inputWrap.appendChild(errorTips);
                                     }
-                                    input.closest('div.iweby-input').classList.add('error');
+                                    if (inputWrap) { inputWrap.classList.add('error'); }
                                     canSubmit = false;
                                 } else if (thisInstance.isValue(input.value)) {
                                     let nextRegex = true;
                                     const addError = (msgKey) => {
-                                        if (showTips && !input.closest('div.iweby-input').querySelector('small.tips')) {
+                                        if (showTips && inputWrap && !inputWrap.querySelector('small.tips')) {
                                             const errorTips = document.createElement('small');
                                             errorTips.classList.add('tips');
                                             errorTips.textContent = thisInstance.language[thisInstance.currentLangCode][msgKey];
-                                            input.closest('div.iweby-input').appendChild(errorTips);
+                                            inputWrap.appendChild(errorTips);
                                         }
-                                        input.closest('div.iweby-input').classList.add('error');
+                                        if (inputWrap) { inputWrap.classList.add('error'); }
                                         canSubmit = false;
                                         nextRegex = false;
                                     };
@@ -2543,11 +2607,12 @@ class iwebyKit {
                                         const regexError = input.getAttribute('data-error');
                                         let regex = null;
                                         try {
+                                            if (!regexSource.trim()) { throw new Error('Validation pattern is empty.'); }
                                             if (regexSource.length > 256) { throw new Error('Validation pattern is too long.'); }
                                             regex = new RegExp(regexSource);
                                         } catch (regexConfigError) {
                                             console.error('Invalid data-regex configuration:', regexConfigError);
-                                            const fieldWrap = input.closest('div.iweby-input');
+                                            const fieldWrap = inputWrap;
                                             if (fieldWrap) {
                                                 fieldWrap.classList.add('error');
                                                 if (showTips && !fieldWrap.querySelector('small.tips')) {
@@ -2561,13 +2626,13 @@ class iwebyKit {
                                             nextRegex = false;
                                         }
                                         if (regex && !regex.test(input.value.toString())) {
-                                            if (showTips && !input.closest('div.iweby-input').querySelector('small.tips') && thisInstance.isValue(regexError)) {
+                                            if (showTips && inputWrap && !inputWrap.querySelector('small.tips') && thisInstance.isValue(regexError)) {
                                                 const errorTips = document.createElement('small');
                                                 errorTips.classList.add('tips');
                                                 errorTips.textContent = regexError.toString();
-                                                input.closest('div.iweby-input').appendChild(errorTips);
+                                                inputWrap.appendChild(errorTips);
                                             }
-                                            input.closest('div.iweby-input').classList.add('error');
+                                            if (inputWrap) { inputWrap.classList.add('error'); }
                                             canSubmit = false;
                                         }
                                     }
@@ -2724,11 +2789,11 @@ class iwebyKit {
                 });
 
                 form.addEventListener('reset', thisInstance.deBounce(function() {
-                    const resetElements = form.querySelectorAll('input, select, textarea');
+                    const resetElements = Array.from(form.elements).filter(element =>
+                        element.matches && element.matches('input, select, textarea')
+                    );
                     if (resetElements.length > 0) {
                         resetElements.forEach(function(element) {
-                            console.log(element);
-                            console.log(element.type);
                             if (thisInstance.isMatch(element.type, 'checkbox') ||
                                 thisInstance.isMatch(element.type, 'select-one') ||
                                 thisInstance.isMatch(element.type, 'select-multiple')) {
@@ -2752,12 +2817,13 @@ class iwebyKit {
                                     const fillText = ac.querySelector('input.fill-text');
                                     const oriFillReset = ac.querySelector('a.fill-reset');
                                     if (oriFillReset) { oriFillReset.remove(); }
+                                    if (!fillID || !fillText) { return; }
 
                                     if (thisInstance.isValue(fillText.getAttribute('data-value')) &&
                                         thisInstance.isValue(fillText.getAttribute('data-default'))) {
                                         fillID.value = fillText.getAttribute('data-value');
                                         fillText.value = fillText.getAttribute('data-default');
-                                        fillText.readOnly = false;
+                                        fillText.readOnly = true;
 
                                         const fillReset = document.createElement('a');
                                         fillReset.classList.add('fill-reset');
@@ -3275,19 +3341,41 @@ class iwebyKit {
             : document.querySelector('div.iweby-info-dialog.uploader'));
 
         if (!uploaderDialog) { return; }
+        if (!thisInstance.uploaderActiveQueues) {
+            thisInstance.uploaderActiveQueues = new Set();
+        }
+        // A queue is sequential; reject a second start-all/item-start for the same
+        // uploader until the current queue has completed or failed.
+        if (thisInstance.uploaderActiveQueues.has(mainIndex)) { return; }
+        thisInstance.uploaderActiveQueues.add(mainIndex);
+
+        const inlineFileInput = (thisInstance.isValue(fileInputID)
+            ? document.getElementById(fileInputID)
+            : null);
+        const originalFileInputDisabled = (inlineFileInput ? inlineFileInput.disabled : null);
         uploaderDialog.classList.add('busy');
 
+        let queueEnded = false;
         const safeEndFunction = () => {
-            const startCount = uploaderDialog.querySelectorAll('div.list > div.item > button.start').length;
-            if (startCount === 0) {
-                const oriBtnStartAll = uploaderDialog.querySelector('div.action > button.start-all');
-                if (oriBtnStartAll) { oriBtnStartAll.remove(); }
-                if (thisInstance.uploaderOptions[mainIndex] && thisInstance.uploaderOptions[mainIndex].autoClose) {
-                    const closeBtn = uploaderDialog.querySelector('div.action > button.close');
-                    if (closeBtn) { closeBtn.dispatchEvent(new Event('click', { bubbles: true })); }
+            if (queueEnded) { return; }
+            queueEnded = true;
+            try {
+                const startCount = uploaderDialog.querySelectorAll('div.list > div.item > button.start').length;
+                if (startCount === 0) {
+                    const oriBtnStartAll = uploaderDialog.querySelector('div.action > button.start-all');
+                    if (oriBtnStartAll) { oriBtnStartAll.remove(); }
+                    if (thisInstance.uploaderOptions[mainIndex] && thisInstance.uploaderOptions[mainIndex].autoClose) {
+                        const closeBtn = uploaderDialog.querySelector('div.action > button.close');
+                        if (closeBtn) { closeBtn.dispatchEvent(new Event('click', { bubbles: true })); }
+                    }
                 }
+            } finally {
+                uploaderDialog.classList.remove('busy');
+                if (inlineFileInput && originalFileInputDisabled !== null) {
+                    inlineFileInput.disabled = originalFileInputDisabled;
+                }
+                thisInstance.uploaderActiveQueues.delete(mainIndex);
             }
-            uploaderDialog.classList.remove('busy');
         };
 
         let queue;
@@ -3304,6 +3392,10 @@ class iwebyKit {
             safeEndFunction();
             return;
         }
+        // Inline mode uses the same input as the next-selection trigger. Keep it
+        // disabled during the active queue so a new selection cannot replace the
+        // FileList that the remaining queue entries still need to upload.
+        if (inlineFileInput) { inlineFileInput.disabled = true; }
 
         const showUploadQueueError = (itemIndex, message) => {
             const itemDiv = uploaderDialog.querySelector('div.list > div.item[data-index="' + itemIndex + '"]');
@@ -3477,20 +3569,26 @@ class iwebyKit {
                 showBusy: false,
                 suppressErrorAlert: true
             }, function(responseData) {
-                const result = ((responseData && (typeof responseData === 'object'))
-                    ? responseData
-                    : { status: 0, message: 'Empty upload response.' });
-                const successful = String(result.status) === '200' || result.success === true;
-                showUploadResult(result.message || (successful ? 'Upload completed.' : 'Upload failed.'), successful);
-                processNext();
+                try {
+                    const result = ((responseData && (typeof responseData === 'object'))
+                        ? responseData
+                        : { status: 0, message: 'Empty upload response.' });
+                    const successful = String(result.status) === '200' || result.success === true;
+                    showUploadResult(result.message || (successful ? 'Upload completed.' : 'Upload failed.'), successful);
+                } finally {
+                    processNext();
+                }
             }, null, function(percentComplete) {
                 // Fourth doRequest() argument is the upload-progress callback.
                 updateUploadProgress(percentComplete);
             }, function(error) {
                 // Network/HTTP/timeout failures must not strand the queue in
                 // its busy state. Mark this item and continue with the next one.
-                showUploadResult(error && error.message, false);
-                processNext();
+                try {
+                    showUploadResult(error && error.message, false);
+                } finally {
+                    processNext();
+                }
             });
         };
 
@@ -3695,7 +3793,8 @@ class iwebyKit {
         }
 
         const thisInstance = this;
-        if (thisInstance.isValue(htmlContent)) {
+        const isNodeContent = (typeof Node !== 'undefined' && htmlContent instanceof Node);
+        if (isNodeContent || thisInstance.isValue(htmlContent)) {
 
             const infoDialog = document.createElement('div');
             infoDialog.classList.add('iweby-info-dialog');
@@ -3773,7 +3872,8 @@ class iwebyKit {
     */
     modalDialog(htmlContent, initFunc, options) {
         const thisInstance = this;
-        if(thisInstance.isValue(htmlContent)) {
+        const isNodeContent = (typeof Node !== 'undefined' && htmlContent instanceof Node);
+        if (isNodeContent || thisInstance.isValue(htmlContent)) {
             options = Object.assign({
                 title: '',
                 className: '',
@@ -3784,8 +3884,9 @@ class iwebyKit {
             }, options);
             const configuredClass = options.className || options.ClassName || 'default';
             options.className = configuredClass;
-            new iModalDialog(htmlContent, options);
+            return new iModalDialog(htmlContent, options);
         }
+        return null;
     }
 
     /**
@@ -3926,6 +4027,13 @@ class iwebyKit {
     */
     bindEvent(eventType, selector, callBack) {
         const thisInstance = this;
+        if (typeof eventType !== 'string' || !eventType.trim() ||
+            typeof selector !== 'string' || !selector.trim() ||
+            typeof callBack !== 'function') {
+            throw new TypeError('bindEvent requires an event name, CSS selector, and callback function.');
+        }
+        // Validate the selector up front so invalid selectors fail at registration time.
+        document.createDocumentFragment().querySelector(selector);
 
         if (!thisInstance.eventMap[eventType]) {
             thisInstance.eventMap[eventType] = [];
@@ -4225,9 +4333,13 @@ class iwebyKit {
         if (month < 1 || month > 12) { return false; }
         if (day < 1 || day > 31) { return false; }
 
-        // Construct Date and verify no overflow (e.g. Feb 30 -> Mar 1).
-        const date = new Date(year, month - 1, day);
+        // setFullYear avoids the 1900 offset for years 0001-0099.
+        // Verify no overflow (e.g. Feb 30 -> Mar 1).
+        const date = new Date(0);
+        date.setHours(0, 0, 0, 0);
+        date.setFullYear(year, month - 1, day);
         if (
+            year < 1 ||
             date.getFullYear() !== year ||
             date.getMonth() !== month - 1 ||
             date.getDate() !== day
@@ -4362,16 +4474,33 @@ class iwebyKit {
     *   'Y', 'm', 'd', 'h', 'i', 's'
     *
     * Unknown format returns '' (empty string).
-    * NOTE: string inputs are parsed via new Date(value); date-only strings like
-    * '2024-03-15' are treated as UTC midnight and may shift by one day in
-    * non-UTC time zones. Pass a Date or a full timestamp to avoid ambiguity.
+    * ISO date-only strings ('YYYY-MM-DD') are treated as local calendar dates;
+    * other date/time strings are parsed using the browser's Date parser.
     *
     * @param {*} value - Date, timestamp, or date string. Missing/invalid uses now.
     * @param {string} [format='Y-m-d H:i:s']
     * @returns {string}
     */
     formatDateTime(value, format = 'Y-m-d H:i:s') {
-        let now = this.isValue(value) ? new Date(value) : new Date();
+        let now;
+        if (!this.isValue(value)) {
+            now = new Date();
+        } else if (value instanceof Date) {
+            now = new Date(value.getTime());
+        } else if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+            // ISO date-only strings are parsed as UTC by JavaScript. Treat this
+            // format as a local calendar date to avoid a one-day shift in
+            // negative UTC offsets (e.g. America/Los_Angeles).
+            const [year, month, day] = value.trim().split('-').map(Number);
+            now = new Date(0);
+            now.setHours(0, 0, 0, 0);
+            now.setFullYear(year, month - 1, day);
+            if (now.getFullYear() !== year || now.getMonth() !== month - 1 || now.getDate() !== day) {
+                now = new Date(NaN);
+            }
+        } else {
+            now = new Date(value);
+        }
         if (Number.isNaN(now.getTime())) now = new Date();
 
         const pad2 = (n) => String(n).padStart(2, '0');
@@ -4760,7 +4889,7 @@ class iwebyKit {
         let lo = Number(min);
         let hi = Number(max);
         if (!Number.isFinite(lo) || lo < 0) { lo = 0; }
-        if (!Number.isFinite(hi) || hi < 1) { hi = 1; }
+        if (!Number.isFinite(hi) || hi < 0) { hi = 1; }
         lo = Math.floor(lo);
         hi = Math.floor(hi);
         if (lo > hi) { lo = 0; hi = 1; }
@@ -5394,9 +5523,15 @@ class iDatePicker {
 
     createTableBody(year, month) {
         const tbody = document.createElement('tbody');
-        const firstDayOfMonth = new Date(year, month, 1).getDay();
-        const daysInMonth = new Date(year, month + 1, 0).getDate();
-        const prevMonthDays = new Date(year, month, 0).getDate();
+        const makeLocalDate = (dateYear, dateMonth, dateDay) => {
+            const date = new Date(0);
+            date.setHours(0, 0, 0, 0);
+            date.setFullYear(dateYear, dateMonth, dateDay);
+            return date;
+        };
+        const firstDayOfMonth = makeLocalDate(year, month, 1).getDay();
+        const daysInMonth = makeLocalDate(year, month + 1, 0).getDate();
+        const prevMonthDays = makeLocalDate(year, month, 0).getDate();
 
         // Precompute selected date string once (avoid per-cell formatDate calls).
         const selectedStr = (this.selectedDate ? this.formatDate(this.selectedDate) : null);
@@ -5413,15 +5548,15 @@ class iDatePicker {
 
                 if (rowIndex === 0 && colIndex < firstDayOfMonth) {
                     // Leading days from previous month.
-                    const dateObj = this.formatDate(new Date(year, month - 1, startDay++));
+                    const dateObj = this.formatDate(makeLocalDate(year, month - 1, startDay++));
                     td = this.createDateCell(startDay - 1, dateObj, true, selectedStr);
                 } else if (day > daysInMonth) {
                     // Trailing days from next month.
-                    const dateObj = this.formatDate(new Date(year, month + 1, nextMonthDay));
+                    const dateObj = this.formatDate(makeLocalDate(year, month + 1, nextMonthDay));
                     td = this.createDateCell(nextMonthDay++, dateObj, true, selectedStr);
                 } else {
                     // Current month day.
-                    const dateObj = this.formatDate(new Date(year, month, day));
+                    const dateObj = this.formatDate(makeLocalDate(year, month, day));
                     td = this.createDateCell(day++, dateObj, false, selectedStr);
                 }
 
@@ -5559,7 +5694,9 @@ class iDatePicker {
             'd/m/Y': /^(\d{2})\/(\d{2})\/(\d{4})$/,
             'm/d/Y': /^(\d{2})\/(\d{2})\/(\d{4})$/
         };
-        const match = String(value).match(patterns[order]);
+        const pattern = patterns[order];
+        if (!pattern) { return false; }
+        const match = String(value).match(pattern);
         if (!match) { return false; }
 
         const parts = (order === 'Y-m-d'
@@ -5606,7 +5743,7 @@ class iDatePicker {
     * Format a Date according to the configured dateFormat.
     */
     formatDate(date) {
-        const year = date.getFullYear();
+        const year = String(date.getFullYear()).padStart(4, '0');
         const month = String(date.getMonth() + 1).padStart(2, '0');
         const day = String(date.getDate()).padStart(2, '0');
 
@@ -5678,6 +5815,10 @@ class iTimePicker {
             if (!inputElement.dataset.itimepickerBound) {
                 inputElement.dataset.itimepickerBound = '1';
                 const open = () => {
+                    if (this.activeInput === inputElement && this.pickerElement?.isConnected) {
+                        this.formatInputTime(inputElement);
+                        return;
+                    }
                     this.showTimePicker(inputElement);
                     this.formatInputTime(inputElement);
                 };
@@ -6090,9 +6231,10 @@ class iPagination {
 
         // Read the initial page from the URL, if present.
         if (this.searchParams.has('page')) {
-            const requestedPage = parseInt(this.searchParams.get('page'), 10);
-            this.currentPage = (Number.isFinite(requestedPage)
-                ? Math.max(requestedPage, 1)
+            const rawPage = (this.searchParams.get('page') || '').trim();
+            const requestedPage = /^\d+$/.test(rawPage) ? Number(rawPage) : 1;
+            this.currentPage = (Number.isSafeInteger(requestedPage) && requestedPage > 0
+                ? requestedPage
                 : 1);
         }
 
@@ -6124,7 +6266,10 @@ class iPagination {
         inputElement.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
                 const maxPage = Math.max(1, parseInt(inputElement.getAttribute('data-max'), 10) || 1);
-                const requestedPage = parseInt(inputElement.value, 10) || 1;
+                const rawPage = inputElement.value.trim();
+                if (!/^\d+$/.test(rawPage)) { return; }
+                const requestedPage = Number(rawPage);
+                if (!Number.isSafeInteger(requestedPage)) { return; }
                 const jumpToPage = Math.min(Math.max(requestedPage, 1), maxPage);
                 window.location.href = this.createPageUrl(jumpToPage);
             }
@@ -6149,11 +6294,24 @@ class iPagination {
     renderPagination(element) {
         if (element.querySelector('div.iweby-pagination')) { return; }
 
-        // Bound visible page links and normalize data attributes.
-        let pageSize = parseInt(element.getAttribute('data-size'), 10) || Number(this.options.size) || 5;
+        // Bound visible page links and parse positive integer settings strictly.
+        const parsePositiveInteger = (value, fallback) => {
+            const raw = String(value ?? '').trim();
+            if (!/^\d+$/.test(raw)) { return fallback; }
+            const number = Number(raw);
+            return (Number.isSafeInteger(number) && number > 0) ? number : fallback;
+        };
+        let pageSize = parsePositiveInteger(
+            element.getAttribute('data-size'),
+            parsePositiveInteger(this.options.size, 5)
+        );
         pageSize = Math.min(50, Math.max(1, pageSize));
-        let totalPage = parseInt(element.getAttribute('data-totalpage'), 10) || Number(this.options.total) || 1;
-        totalPage = Math.max(1, totalPage);
+        const totalPage = parsePositiveInteger(
+            element.getAttribute('data-totalpage'),
+            parsePositiveInteger(this.options.total, 1)
+        );
+        // Keep the public options state aligned with the effective DOM setting.
+        this.options.total = totalPage;
 
         this.currentPage = Math.min(this.currentPage, totalPage);
 
@@ -6273,7 +6431,9 @@ class iPagination {
     * @param {HTMLElement} element
     */
     updateTotal(newTotal, element) {
-        const normalizedTotal = Math.max(1, parseInt(newTotal, 10) || 1);
+        const rawTotal = String(newTotal ?? '').trim();
+        const parsedTotal = /^\d+$/.test(rawTotal) ? Number(rawTotal) : 1;
+        const normalizedTotal = (Number.isSafeInteger(parsedTotal) && parsedTotal > 0) ? parsedTotal : 1;
         this.options.total = normalizedTotal;
         element.setAttribute('data-totalpage', String(normalizedTotal));
 
@@ -6295,7 +6455,8 @@ class iPagination {
     */
     goToPage(page) {
         const totalPage = Math.max(1, parseInt(this.options.total, 10) || 1);
-        const requestedPage = parseInt(page, 10) || 1;
+        const rawPage = String(page ?? '').trim();
+        const requestedPage = /^\d+$/.test(rawPage) ? Number(rawPage) : 1;
         const targetPage = Math.min(Math.max(requestedPage, 1), totalPage);
         if (targetPage !== this.currentPage) {
             window.location.href = this.createPageUrl(targetPage);
@@ -6383,7 +6544,11 @@ class iModalDialog {
 
         const contentDiv = document.createElement('div');
         contentDiv.classList.add('content');
-        contentDiv.innerHTML = content;
+        if (typeof Node !== 'undefined' && content instanceof Node) {
+            contentDiv.appendChild(content);
+        } else {
+            contentDiv.innerHTML = String(content ?? '');
+        }
 
         const resizeHandle = document.createElement('div');
         resizeHandle.classList.add('resize-handle');
@@ -6555,9 +6720,15 @@ class iModalDialog {
     * @param {*} newContent - NewContent value.
     */
     setContent(newContent) {
+        if (!this.modal || !this.modal.isConnected) { return; }
         const contentDiv = this.modal.querySelector('.content');
         if (contentDiv) {
-            contentDiv.innerHTML = newContent;
+            contentDiv.replaceChildren();
+            if (typeof Node !== 'undefined' && newContent instanceof Node) {
+                contentDiv.appendChild(newContent);
+            } else {
+                contentDiv.innerHTML = String(newContent ?? '');
+            }
         }
     }
 
