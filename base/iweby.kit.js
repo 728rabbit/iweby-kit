@@ -2900,10 +2900,10 @@ class iwebyKit {
                 maxFileSize: 64,
                 typeErrorMessage: thisInstance.language[thisInstance.currentLangCode]['errorFileType'],
                 maxErrorMessage: thisInstance.language[thisInstance.currentLangCode]['errorMaxFileSize'],
-                btnStartAll: '<i class="fa fa-cloud-upload" aria-hidden="true"></i>',
-                btnClose: '<i class="fa fa-close" aria-hidden="true"></i>',
-                btnStart: '<i class="fa fa-cloud-upload" aria-hidden="true"></i>',
-                btnRemove: '<i class="fa fa-trash" aria-hidden="true"></i>',
+                btnStartAll: '<i class="fa fa-cloud-upload" aria-hidden="true" style="display:block;"></i>',
+                btnClose: '<i class="fa fa-close" aria-hidden="true" style="display:block;"></i>',
+                btnStart: '<i class="fa fa-cloud-upload" aria-hidden="true" style="display:block;"></i>',
+                btnRemove: '<i class="fa fa-trash" aria-hidden="true" style="display:block;"></i>',
                 autoClose: true
             };
             if (thisInstance.isValue(options)) {
@@ -3060,10 +3060,10 @@ class iwebyKit {
                 maxFileSize: 64,
                 typeErrorMessage: thisInstance.language[thisInstance.currentLangCode]['errorFileType'],
                 maxErrorMessage: thisInstance.language[thisInstance.currentLangCode]['errorMaxFileSize'],
-                btnStartAll: '<i class="fa fa-cloud-upload" aria-hidden="true"></i>',
-                btnClose: '<i class="fa fa-close" aria-hidden="true"></i>',
-                btnStart: '<i class="fa fa-cloud-upload" aria-hidden="true"></i>',
-                btnRemove: '<i class="fa fa-trash" aria-hidden="true"></i>',
+                btnStartAll: '<i class="fa fa-cloud-upload" aria-hidden="true" style="display:block;"></i>',
+                btnClose: '<i class="fa fa-close" aria-hidden="true" style="display:block;"></i>',
+                btnStart: '<i class="fa fa-cloud-upload" aria-hidden="true" style="display:block;"></i>',
+                btnRemove: '<i class="fa fa-trash" aria-hidden="true" style="display:block;"></i>',
                 autoClose: true
             };
             if (thisInstance.isValue(options)) {
